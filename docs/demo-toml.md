@@ -182,9 +182,10 @@ rows = floor(height / (font_size * line_height))
 as a float until the floor. Text starts at the pane's top-left corner.
 
 `font_file` (terminal panes only) is the path to a TrueType or OpenType font
-file for that pane alone, whatever its extension. It wins over `font_family`;
-without it the pane uses `font_family` through the usual family lookup and
-fallback. Every export of the pane uses it, and the `svg` target embeds it.
+file for that pane alone, whatever its extension. It wins over `font_family`
+for rendering, but a `font_family` that is set must still name a bundled font;
+without it the pane uses its `font_family` (else the layout's, else the default).
+Every export of the pane uses it, and the `svg` target embeds it.
 Browser panes ignore it.
 
 ## `[[timeline]]`
