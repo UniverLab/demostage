@@ -18,7 +18,7 @@ use vt100::Parser;
 
 use super::geometry;
 use super::run::Recording;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::fonts;
 use crate::model::{Pane, PaneKind, Score};
 
@@ -141,11 +141,14 @@ struct GridSpec {
 }
 
 /// The render spec for one terminal pane: its font plus the grid the pane
-/// rectangle derives.
-fn pane_spec(pane: &Pane, layout: &crate::model::Layout) -> GridSpec {
-    let font_bytes = fonts::load_bytes_for(pane, layout);
+/// rectangle derives. Fails instead of substituting another font: validation
+/// rejects such scores before export, so reaching this means the bytes are
+/// unexpectedly unusable.
+fn pane_spec(pane: &Pane, layout: &crate::model::Layout) -> Result<GridSpec> {
+    let font_bytes =
+        fonts::load_bytes_for(pane, layout).map_err(|e| Error::Export(e.to_string()))?;
     let grid = geometry::grid_for(pane, layout, &font_bytes);
-    GridSpec {
+    Ok(GridSpec {
         font_bytes,
         font_name: fonts::display_name_for(pane, layout),
         px: grid.px,
@@ -154,7 +157,7 @@ fn pane_spec(pane: &Pane, layout: &crate::model::Layout) -> GridSpec {
         cell_w: grid.cell_w,
         cell_h: grid.cell_h,
         origin: (pane.x as usize, pane.y as usize),
-    }
+    })
 }
 
 /// The render spec when no terminal pane exists: the recording grid sized
@@ -255,7 +258,7 @@ impl<'a> FrameSource<'a> {
     /// Render one terminal pane: the grid is derived from the pane rectangle
     /// and its font, so the sub-frame fits inside the pane.
     pub fn new_for_pane(rec: &'a Recording, score: &Score, pane: &Pane) -> Result<Self> {
-        Self::build(rec, score, pane_spec(pane, &score.layout))
+        Self::build(rec, score, pane_spec(pane, &score.layout)?)
     }
 
     /// Backstop for scores with no terminal pane: the recording grid, sized
@@ -280,7 +283,7 @@ impl<'a> FrameSource<'a> {
         } = spec;
         let font =
             fontdue::Font::from_bytes(font_bytes.as_slice(), fontdue::FontSettings::default())
-                .unwrap_or_else(|_| fonts::load(&font_name));
+                .map_err(|e| Error::Export(format!("cannot parse '{font_name}' font: {e}")))?;
         let emoji_font = fonts::load_emoji();
         let last_resort_font = fonts::load_last_resort();
         let default_bg = canvas_bg(score);

@@ -110,8 +110,10 @@ background = "#0b0f14"
   y = 0
   width = 960
   height = 1080
-  font_family = "monospace"   # terminal only
-  font_size = 16              # terminal only
+  font_family = "JetBrains Mono"   # terminal only: one of the bundled fonts
+  #   (DejaVu Sans Mono, JetBrains Mono, IBM Plex Mono, Liberation Mono,
+  #   Ubuntu Mono); the wizard's display strings work too
+  font_size = 16              # terminal only, must be > 0
   # font_file = "/path/to/SometypeMono.ttf"  # terminal only: a font file for
   #   this pane alone (any extension); wins over font_family, ignored by browsers
 
@@ -129,9 +131,13 @@ background = "#0b0f14"
 ```
 
 `demo record` validates the score before it runs: pane ids are unique, panes fit
-the canvas, browser panes have a `url`, the canvas is an even width and height,
-every pane is larger than zero, every terminal pane fits at least one cell,
-and every `font_file` exists, reads and parses as a font.
+the canvas, browser panes have a `url`, `layout.width` and `layout.height` are
+each larger than zero and even, every pane's `width` and `height` are each
+larger than zero, `font_size` (layout or terminal pane) is larger than zero when
+set, `line_height` is a number above 0, `font_family` (layout or terminal pane)
+names a bundled font when set, every terminal pane fits at least one cell,
+and every `font_file` exists, reads and parses as a font (whatever its
+extension).
 
 `reveal_at`/`hide_at` (browser panes) window a pane in time: the terminal is the
 always-on background and each browser pane overlays it only inside its window —
@@ -156,8 +162,11 @@ Use it for a document that should remain readable at any export speed.
 ```
 
 `line_height` (optional, default `1.0`) is the line spacing as a multiple of the
-font size. `1.0` makes box-drawing characters (`│ ─ ┌ ┘ …`) join into continuous
-lines for TUIs; raise it (e.g. `1.25`) for airier, prose-style spacing.
+font size. It accepts any number above 0 with no clamping: `1.0` makes
+box-drawing characters (`│ ─ ┌ ┘ …`) join into continuous lines for TUIs, lower
+values (e.g. `0.8`) pack rows tighter, higher values (e.g. `1.25`) give airier,
+prose-style spacing. Zero, negative and non-numeric values are rejected by
+validation.
 
 Every export (`gif`, `mp4`, `svg`) is exactly `[layout]` `width` x `height`;
 the canvas outside the panes is filled with `[layout]` `background`. Each

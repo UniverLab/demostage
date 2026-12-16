@@ -85,6 +85,39 @@ pub fn display_name_for(pane: &crate::model::Pane, layout: &crate::model::Layout
     display_name(pane.font_family.as_deref(), layout.font_family.as_deref())
 }
 
+/// Whether `name` (a key or a wizard display string) names a bundled font.
+/// The name is normalised with [`parse_font_name`] first (so the wizard's
+/// display strings stay valid) and compared case-insensitively.
+pub fn is_bundled(name: &str) -> bool {
+    let key = parse_font_name(name);
+    FONT_KEYS.iter().any(|k| k.eq_ignore_ascii_case(key))
+}
+
+/// The bundled names for the "use one of" validation hint, in [`FONT_KEYS`]
+/// order.
+pub fn bundled_list() -> String {
+    FONT_KEYS.join(", ")
+}
+
+/// Validation message for a layout `font_family` that names no bundled font.
+pub fn layout_family_problem(name: &str) -> String {
+    format!(
+        "layout.font_family '{}' is not a bundled font (use one of: {})",
+        parse_font_name(name),
+        bundled_list()
+    )
+}
+
+/// Validation message for a terminal pane `font_family` that names no
+/// bundled font.
+pub fn pane_family_problem(pane_id: &str, name: &str) -> String {
+    format!(
+        "pane '{pane_id}': font_family '{}' is not a bundled font (use one of: {})",
+        parse_font_name(name),
+        bundled_list()
+    )
+}
+
 /// Raw bytes of a bundled font by its key name. Falls back to the default.
 /// Mirrors [`load`]'s lookup so the SVG embedder subsets the same bytes the
 /// raster path draws with.
@@ -112,25 +145,53 @@ pub fn is_font(bytes: &[u8]) -> bool {
     Font::from_bytes(bytes, FontSettings::default()).is_ok()
 }
 
-/// The bytes a terminal pane renders with: its `font_file` when set, else the
-/// bundled bytes for its `font_family` (pane, else layout, else the default).
-/// A missing or unreadable file falls back to the family lookup — validation
-/// rejects such scores before export, so this is only a backstop.
-pub fn load_bytes_for(pane: &crate::model::Pane, layout: &crate::model::Layout) -> Vec<u8> {
+/// The bytes a terminal pane renders with: its `font_file` when set (a valid
+/// file wins even over an unknown `font_family` — validation reports the
+/// family separately), else the bundled bytes for its `font_family` (pane,
+/// else layout, else the default).
+/// Fails with the same message validation reports when the pane's
+/// `font_file` cannot be read, when it is not a font, and when the
+/// `font_family` it would use is not bundled. A `font_file` is valid exactly
+/// when [`std::fs::read`] succeeds and [`is_font`] accepts the bytes,
+/// whatever the file extension.
+pub fn load_bytes_for(
+    pane: &crate::model::Pane,
+    layout: &crate::model::Layout,
+) -> anyhow::Result<Vec<u8>> {
     if pane.kind == crate::model::PaneKind::Terminal {
         if let Some(path) = pane.font_file.as_ref() {
-            if let Ok(data) = std::fs::read(path) {
-                if is_font(&data) {
-                    return data;
-                }
+            let data = std::fs::read(path).map_err(|e| {
+                anyhow::anyhow!(
+                    "pane '{}': font_file '{}' is unreadable: {e}",
+                    pane.id,
+                    path.display()
+                )
+            })?;
+            if !is_font(&data) {
+                anyhow::bail!(
+                    "pane '{}': font_file '{}' is not a valid TrueType/OpenType font",
+                    pane.id,
+                    path.display()
+                );
+            }
+            return Ok(data);
+        }
+    }
+    match pane
+        .font_family
+        .as_deref()
+        .or(layout.font_family.as_deref())
+    {
+        None => Ok(bytes(DEFAULT_FONT).to_vec()),
+        Some(name) if is_bundled(name) => Ok(bytes(parse_font_name(name)).to_vec()),
+        Some(name) => {
+            if pane.font_family.is_some() {
+                Err(anyhow::anyhow!(pane_family_problem(&pane.id, name)))
+            } else {
+                Err(anyhow::anyhow!(layout_family_problem(name)))
             }
         }
     }
-    bytes(&display_name(
-        pane.font_family.as_deref(),
-        layout.font_family.as_deref(),
-    ))
-    .to_vec()
 }
 
 /// Load a font by wizard display string.
@@ -259,7 +320,7 @@ mod tests {
         let path = font_file_copy("wins");
         let mut pane = terminal_pane();
         pane.font_file = Some(path.clone());
-        let got = load_bytes_for(&pane, &layout());
+        let got = load_bytes_for(&pane, &layout()).expect("valid font file loads");
         assert_eq!(got, bytes("JetBrains Mono"));
         assert_ne!(got, bytes("DejaVu Sans Mono").to_vec());
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
@@ -271,9 +332,27 @@ mod tests {
         let mut pane = terminal_pane();
         pane.kind = crate::model::PaneKind::Browser;
         pane.font_file = Some(path.clone());
-        let got = load_bytes_for(&pane, &layout());
+        let got = load_bytes_for(&pane, &layout()).expect("browser falls back to family");
         assert_eq!(got, bytes("DejaVu Sans Mono"));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn load_bytes_for_rejects_a_missing_font_file() {
+        let mut pane = terminal_pane();
+        pane.font_file = Some(std::path::PathBuf::from("/no/such/font.ttf"));
+        let err = load_bytes_for(&pane, &layout()).expect_err("missing file must fail");
+        assert!(err.to_string().contains("unreadable"), "got {err}");
+    }
+
+    #[test]
+    fn load_bytes_for_rejects_an_unknown_family() {
+        let mut pane = terminal_pane();
+        pane.font_family = Some("JetBrain Mono".into());
+        let err = load_bytes_for(&pane, &layout()).expect_err("unknown family must fail");
+        let msg = err.to_string();
+        assert!(msg.contains("font_family"), "got {msg}");
+        assert!(msg.contains("JetBrain Mono"), "got {msg}");
     }
 
     #[test]

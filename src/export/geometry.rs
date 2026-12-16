@@ -38,13 +38,16 @@ pub struct Grid {
 }
 
 /// Font size in pixels for a pane: its `font_size`, else the layout's, else 16.
+/// Validation owns the `> 0` rule, so no clamping here: a zero size reaches
+/// the grid math as written.
 pub fn pane_px(pane: &Pane, layout: &Layout) -> f32 {
-    pane.font_size.or(layout.font_size).unwrap_or(16).max(1) as f32
+    pane.font_size.or(layout.font_size).unwrap_or(16) as f32
 }
 
-/// Line height for a layout, guarded so it can never zero or invert a grid.
+/// Line height for a layout, returned unchanged. Validation rejects anything
+/// that is not a finite number above 0, so no clamping here.
 pub fn line_height_of(layout: &Layout) -> f32 {
-    layout.line_height.max(0.5)
+    layout.line_height
 }
 
 /// Float cell metrics for `font_bytes` at `px` with `line_height`: the `M`

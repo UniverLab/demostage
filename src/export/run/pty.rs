@@ -94,7 +94,8 @@ impl CapturePty {
     /// Open the PTY sized to `pane`, start the shell with the score's prompt
     /// forced, and start the reader thread that collects its output.
     pub(super) fn new(score: &Score, pane: &crate::model::Pane) -> Result<Self> {
-        let font_bytes = crate::fonts::load_bytes_for(pane, &score.layout);
+        let font_bytes = crate::fonts::load_bytes_for(pane, &score.layout)
+            .map_err(|e| Error::Export(e.to_string()))?;
         let grid = super::super::geometry::grid_for(pane, &score.layout, &font_bytes);
         let cols = grid.cols.clamp(1, 1000) as u16;
         let rows = grid.rows.clamp(1, 1000) as u16;

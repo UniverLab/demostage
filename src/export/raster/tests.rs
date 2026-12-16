@@ -1199,7 +1199,8 @@ fn text_frame_exposes_colors_and_bold_per_cell() {
     let want = crate::export::geometry::grid_for(
         &score.layout.panes[0],
         &score.layout,
-        &crate::fonts::load_bytes_for(&score.layout.panes[0], &score.layout),
+        &crate::fonts::load_bytes_for(&score.layout.panes[0], &score.layout)
+            .expect("test score font loads"),
     );
     assert_eq!(tf.cols, want.cols, "text frames use the pane grid");
     assert_eq!(tf.cells.len(), want.cols * want.rows);

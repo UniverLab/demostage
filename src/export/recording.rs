@@ -461,7 +461,7 @@ fn terminal_pane(x: u32, y: u32, width: u32, height: u32) -> Pane {
         y,
         width,
         height,
-        font_family: Some("monospace".to_string()),
+        font_family: Some(crate::fonts::DEFAULT_FONT.to_string()),
         font_size: Some(16),
         font_file: None,
         url: None,

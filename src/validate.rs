@@ -4,6 +4,8 @@
 //! Pure and dependency-free: returns the list of problems found (empty = valid)
 //! so it is trivially unit-testable and reusable by `export`.
 
+mod fields;
+
 use crate::export::geometry;
 use crate::model::{Pane, PaneKind, Score, Step};
 
@@ -32,24 +34,16 @@ fn check_env(problems: &mut Vec<String>, score: &Score) {
 
 /// Canvas dimensions plus every pane on it.
 fn check_layout(problems: &mut Vec<String>, layout: &crate::model::Layout) {
-    if layout.width == 0 || layout.height == 0 {
-        problems.push(format!(
-            "layout: width and height must be > 0 (got {}x{})",
-            layout.width, layout.height
-        ));
-    }
-    if layout.width % 2 == 1 || layout.height % 2 == 1 {
-        problems.push(format!(
-            "layout: width and height must be even (got {}x{})",
-            layout.width, layout.height
-        ));
-    }
+    fields::check_canvas(problems, layout);
     if layout.fps == 0 {
         problems.push("layout: fps must be > 0".to_string());
     }
     if layout.panes.is_empty() {
         problems.push("layout: at least one pane is required".to_string());
     }
+    fields::check_layout_font_size(problems, layout);
+    fields::check_line_height(problems, layout);
+    fields::check_layout_font_family(problems, layout);
     let mut seen = std::collections::HashSet::new();
     for pane in &layout.panes {
         check_pane(problems, pane, layout, &mut seen);
@@ -67,9 +61,7 @@ fn check_pane<'a>(
     if !seen.insert(id.as_str()) {
         problems.push(format!("pane '{id}': duplicate id"));
     }
-    if pane.width == 0 || pane.height == 0 {
-        problems.push(format!("pane '{id}': width and height must be > 0"));
-    }
+    fields::check_pane_size(problems, pane);
     // Use u64 math to avoid overflow on absurd values.
     let (right, bottom) = (
         pane.x as u64 + pane.width as u64,
@@ -85,7 +77,13 @@ fn check_pane<'a>(
         problems.push(format!("pane '{id}': browser panes require a `url`"));
     }
     if pane.kind == PaneKind::Terminal {
-        check_terminal_grid(problems, pane, layout);
+        let pane_font_bad = fields::check_pane_font_size(problems, pane);
+        fields::check_pane_font_family(problems, pane);
+        // A rejected font size or line height owns the grid math: report the
+        // field, not a grid derived from it.
+        if !pane_font_bad && !fields::layout_font_invalid(layout) {
+            check_terminal_grid(problems, pane, layout);
+        }
     }
 }
 
@@ -166,31 +164,17 @@ fn check_step<'a>(
 /// Check a terminal pane's font and derived grid: a `font_file` must exist,
 /// read and parse as a font, and the pane must fit at least one cell.
 fn check_terminal_grid(problems: &mut Vec<String>, pane: &Pane, layout: &crate::model::Layout) {
-    let font_bytes = match pane.font_file.as_ref() {
-        None => crate::fonts::bytes(&crate::fonts::display_name(
-            pane.font_family.as_deref(),
-            layout.font_family.as_deref(),
-        ))
-        .to_vec(),
-        Some(path) => match std::fs::read(path) {
-            Err(e) => {
-                problems.push(format!(
-                    "pane '{}': font_file '{}' is unreadable: {e}",
-                    pane.id,
-                    path.display()
-                ));
-                return;
+    let font_bytes = match crate::fonts::load_bytes_for(pane, layout) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            let msg = e.to_string();
+            // The family problem is already reported by the pane/layout
+            // family check: keep one copy.
+            if !problems.iter().any(|p| p == &msg) {
+                problems.push(msg);
             }
-            Ok(data) if !crate::fonts::is_font(&data) => {
-                problems.push(format!(
-                    "pane '{}': font_file '{}' is not a valid TrueType/OpenType font",
-                    pane.id,
-                    path.display()
-                ));
-                return;
-            }
-            Ok(data) => data,
-        },
+            return;
+        }
     };
     let px = geometry::pane_px(pane, layout);
     let (cell_w, cell_h) =
@@ -892,7 +876,7 @@ height = 100
         );
         assert!(validate(&s)
             .iter()
-            .any(|p| p.contains("width and height must be > 0")));
+            .any(|p| p.contains("layout.width") && p.contains("must be > 0")));
     }
 
     #[test]
@@ -915,7 +899,7 @@ height = 0
         );
         assert!(validate(&s)
             .iter()
-            .any(|p| p.contains("width and height must be > 0")));
+            .any(|p| p.contains("layout.height") && p.contains("must be > 0")));
     }
 
     #[test]
@@ -974,7 +958,7 @@ height = 100
         );
         assert!(validate(&s)
             .iter()
-            .any(|p| p.contains("width and height must be > 0")));
+            .any(|p| p.contains("pane 'c'") && p.contains("width") && p.contains("must be > 0")));
     }
 
     #[test]
@@ -997,7 +981,7 @@ height = 100
         );
         assert!(validate(&s)
             .iter()
-            .any(|p| p.contains("width and height must be > 0")));
+            .any(|p| p.contains("pane 'c'") && p.contains("height") && p.contains("must be > 0")));
     }
 
     #[test]
@@ -1258,6 +1242,244 @@ height = {h}
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("good.ttf");
+        std::fs::write(&path, crate::fonts::bytes(crate::fonts::DEFAULT_FONT)).unwrap();
+        let pane = format!(
+            "x = 0\ny = 0\nwidth = 100\nheight = 100\nfont_file = {:?}",
+            path.to_string_lossy()
+        );
+        let problems = validate(&canvas_score(100, 100, &pane));
+        assert!(problems.is_empty(), "got {problems:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ── Per-field canvas, font size, line height and font family ─────────────
+
+    fn field_score(layout_extra: &str, pane_extra: &str) -> Score {
+        score_from(&format!(
+            "[demo]\nname = \"t\"\n[layout]\nwidth = 100\nheight = 100\n{layout_extra}\
+             \n  [[layout.panes]]\nid = \"c\"\ntype = \"terminal\"\
+             \nx = 0\ny = 0\nwidth = 100\nheight = 100\n{pane_extra}"
+        ))
+    }
+
+    #[test]
+    fn zero_canvas_fields_report_one_message_each() {
+        let both = validate(&canvas_score(0, 0, "x = 0\ny = 0\nwidth = 0\nheight = 0"));
+        let width: Vec<_> = both.iter().filter(|p| p.contains("layout.width")).collect();
+        let height: Vec<_> = both
+            .iter()
+            .filter(|p| p.contains("layout.height"))
+            .collect();
+        assert_eq!(width.len(), 1, "got {both:?}");
+        assert_eq!(height.len(), 1, "got {both:?}");
+        assert!(width[0].contains("must be > 0"), "got {both:?}");
+        assert!(height[0].contains("must be > 0"), "got {both:?}");
+    }
+
+    #[test]
+    fn odd_canvas_fields_report_one_message_each() {
+        let problems = validate(&canvas_score(
+            721,
+            541,
+            "x = 0\ny = 0\nwidth = 100\nheight = 100",
+        ));
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("layout.width") && p.contains("must be even")),
+            "got {problems:?}"
+        );
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("layout.height") && p.contains("must be even")),
+            "got {problems:?}"
+        );
+    }
+
+    #[test]
+    fn zero_pane_fields_report_one_message_each() {
+        let problems = validate(&canvas_score(
+            100,
+            100,
+            "x = 0\ny = 0\nwidth = 0\nheight = 0",
+        ));
+        assert!(
+            problems.iter().any(|p| p.contains("pane 'c'")
+                && p.contains("width")
+                && p.contains("must be > 0")),
+            "got {problems:?}"
+        );
+        assert!(
+            problems.iter().any(|p| p.contains("pane 'c'")
+                && p.contains("height")
+                && p.contains("must be > 0")),
+            "got {problems:?}"
+        );
+    }
+
+    #[test]
+    fn rejects_a_zero_layout_font_size() {
+        let problems = validate(&field_score("font_size = 0", ""));
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("layout.font_size") && p.contains("must be > 0")),
+            "got {problems:?}"
+        );
+    }
+
+    #[test]
+    fn rejects_a_zero_pane_font_size() {
+        let problems = validate(&field_score("", "font_size = 0"));
+        assert!(
+            problems.iter().any(|p| p.contains("pane 'c'")
+                && p.contains("font_size")
+                && p.contains("must be > 0")),
+            "got {problems:?}"
+        );
+    }
+
+    #[test]
+    fn font_size_problems_skip_the_terminal_grid_check() {
+        // A zero-width pane fits no cell (a zero size reaches the grid math
+        // as 1px cells) — but the rejected font size owns that math, so no
+        // derived grid problem is reported.
+        let layout_bad = validate(&score_from(
+            "[demo]\nname = \"t\"\n[layout]\nwidth = 100\nheight = 100\nfont_size = 0\
+             \n  [[layout.panes]]\nid = \"c\"\ntype = \"terminal\"\
+             \nx = 0\ny = 0\nwidth = 0\nheight = 2",
+        ));
+        assert!(
+            layout_bad.iter().any(|p| p.contains("layout.font_size")),
+            "got {layout_bad:?}"
+        );
+        assert!(
+            !layout_bad.iter().any(|p| p.contains("fits no cell")),
+            "grid must be skipped: {layout_bad:?}"
+        );
+        let pane_bad = validate(&score_from(
+            "[demo]\nname = \"t\"\n[layout]\nwidth = 100\nheight = 100\
+             \n  [[layout.panes]]\nid = \"c\"\ntype = \"terminal\"\
+             \nx = 0\ny = 0\nwidth = 0\nheight = 2\nfont_size = 0",
+        ));
+        assert!(
+            pane_bad.iter().any(|p| p.contains("font_size")),
+            "got {pane_bad:?}"
+        );
+        assert!(
+            !pane_bad.iter().any(|p| p.contains("fits no cell")),
+            "grid must be skipped: {pane_bad:?}"
+        );
+    }
+
+    #[test]
+    fn rejects_a_bad_line_height() {
+        // A 2x2 pane fits no cell at the default font size, so without the
+        // grid skip each rejected line height would also report a grid
+        // problem — the second assertion pins the skip, not just the message.
+        for value in ["0.0", "-1.0", "nan"] {
+            let problems = validate(&score_from(&format!(
+                "[demo]\nname = \"t\"\n[layout]\nwidth = 100\nheight = 100\nline_height = {value}\
+                 \n  [[layout.panes]]\nid = \"c\"\ntype = \"terminal\"\
+                 \nx = 0\ny = 0\nwidth = 2\nheight = 2"
+            )));
+            assert!(
+                problems
+                    .iter()
+                    .any(|p| p.contains("layout.line_height") && p.contains("above 0")),
+                "{value}: got {problems:?}"
+            );
+            assert!(
+                !problems.iter().any(|p| p.contains("fits no cell")),
+                "{value}: grid must be skipped: {problems:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn accepts_a_small_line_height_without_clamping() {
+        let problems = validate(&field_score("line_height = 0.25", ""));
+        assert!(problems.is_empty(), "got {problems:?}");
+        let score = field_score("line_height = 0.25", "");
+        assert_eq!(crate::export::geometry::line_height_of(&score.layout), 0.25);
+    }
+
+    #[test]
+    fn rejects_an_unknown_layout_font_family() {
+        let problems = validate(&field_score("font_family = \"JetBrain Mono\"", ""));
+        assert!(
+            problems.iter().any(|p| p.contains("layout.font_family")
+                && p.contains("JetBrain Mono")
+                && p.contains("not a bundled font")),
+            "got {problems:?}"
+        );
+    }
+
+    #[test]
+    fn rejects_an_unknown_pane_font_family() {
+        let problems = validate(&field_score("", "font_family = \"JetBrain Mono\""));
+        assert!(
+            problems.iter().any(|p| p.contains("pane 'c'")
+                && p.contains("font_family")
+                && p.contains("JetBrain Mono")),
+            "got {problems:?}"
+        );
+    }
+
+    #[test]
+    fn accepts_known_font_families() {
+        for name in [
+            "jetbrains mono",
+            "JetBrains Mono     (clean, modern, ligatures)",
+            "DejaVu Sans Mono   (best Unicode — MapSCII, box drawing)",
+        ] {
+            let problems = validate(&field_score(&format!("font_family = {name:?}"), ""));
+            assert!(problems.is_empty(), "{name}: got {problems:?}");
+            let problems = validate(&field_score("", &format!("font_family = {name:?}")));
+            assert!(problems.is_empty(), "{name}: got {problems:?}");
+        }
+    }
+
+    #[test]
+    fn rejects_text_disguised_as_a_font_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "demostage-test-textfont-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("x.ttf");
+        std::fs::write(&path, b"not a font at all").unwrap();
+        let pane = format!(
+            "x = 0\ny = 0\nwidth = 100\nheight = 100\nfont_file = {:?}",
+            path.to_string_lossy()
+        );
+        let problems = validate(&canvas_score(100, 100, &pane));
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("font_file") && p.contains("not a valid")),
+            "got {problems:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn accepts_an_extensionless_font_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "demostage-test-nakedfont-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("faces");
         std::fs::write(&path, crate::fonts::bytes(crate::fonts::DEFAULT_FONT)).unwrap();
         let pane = format!(
             "x = 0\ny = 0\nwidth = 100\nheight = 100\nfont_file = {:?}",

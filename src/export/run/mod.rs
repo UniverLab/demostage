@@ -1156,7 +1156,8 @@ duration_ms = 200
         let want = crate::export::geometry::grid_for(
             &score.layout.panes[0],
             &score.layout,
-            &crate::fonts::load_bytes_for(&score.layout.panes[0], &score.layout),
+            &crate::fonts::load_bytes_for(&score.layout.panes[0], &score.layout)
+                .expect("test score font loads"),
         );
         assert_eq!(rec.cols as usize, want.cols, "pty sizes to the pane grid");
         assert_eq!(rec.rows as usize, want.rows, "pty sizes to the pane grid");
