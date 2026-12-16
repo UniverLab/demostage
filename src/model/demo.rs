@@ -163,8 +163,9 @@ pub struct Layout {
     #[serde(default = "default_fps")]
     pub fps: u32,
     /// Line height as a multiple of the font size on the pixel targets (gif/mp4).
-    /// Defaults to `1.2` (room for descenders like `j p q g`). Box-drawing and
-    /// block glyphs are drawn to fill the cell, so they stay solid at any value.
+    /// Defaults to `1.0` so box-drawing and block glyphs join seamlessly.
+    /// Box-drawing and block glyphs are drawn to fill the cell, so they stay
+    /// solid at any value.
     #[serde(default = "default_line_height")]
     pub line_height: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -186,7 +187,7 @@ fn default_fps() -> u32 {
 }
 
 fn default_line_height() -> f32 {
-    1.2
+    1.0
 }
 
 /// `[[layout.panes]]` — one scene placed on the canvas.
@@ -204,6 +205,11 @@ pub struct Pane {
     pub font_family: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_size: Option<u32>,
+    /// Terminal-only: path to a TrueType or OpenType font file for this pane
+    /// alone (whatever the extension). Wins over `font_family`; every export
+    /// of the pane uses it. Browser panes ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_file: Option<PathBuf>,
     // browser-only. For an interactive `--view` scene this is a `viewframes:<dir>`
     // pointer to pre-recorded frames; `export` plays those back instead of
     // capturing the page via headless Chromium (see [`super::view_frames_dir`]).

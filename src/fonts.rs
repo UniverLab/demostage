@@ -60,6 +60,31 @@ pub fn parse_font_name(display: &str) -> &str {
     display.split("   ").next().unwrap_or(display).trim()
 }
 
+/// The display name for a pane's font: its `font_family`, else the layout's,
+/// else the default. Used for the SVG `<text>` fallback stack.
+pub fn display_name(pane_family: Option<&str>, layout_family: Option<&str>) -> String {
+    pane_family
+        .or(layout_family)
+        .unwrap_or(DEFAULT_FONT)
+        .to_string()
+}
+
+/// The display name for a terminal pane's font: its `font_file` stem when set
+/// (browser panes never reach here), else the family chain. The embedded
+/// `@font-face` carries the real shapes; this only names the fallback stack.
+pub fn display_name_for(pane: &crate::model::Pane, layout: &crate::model::Layout) -> String {
+    if pane.kind == crate::model::PaneKind::Terminal {
+        if let Some(path) = pane.font_file.as_ref() {
+            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                if !stem.is_empty() {
+                    return stem.to_string();
+                }
+            }
+        }
+    }
+    display_name(pane.font_family.as_deref(), layout.font_family.as_deref())
+}
+
 /// Raw bytes of a bundled font by its key name. Falls back to the default.
 /// Mirrors [`load`]'s lookup so the SVG embedder subsets the same bytes the
 /// raster path draws with.
@@ -79,6 +104,33 @@ pub fn load(name: &str) -> Font {
         .map(|f| f.bytes)
         .unwrap_or(BUNDLED[0].bytes);
     Font::from_bytes(bytes, FontSettings::default()).expect("bundled font failed to parse")
+}
+
+/// Whether `bytes` parse as a TrueType/OpenType font. Shared by validation
+/// and the exporters so both agree on what counts as a usable `font_file`.
+pub fn is_font(bytes: &[u8]) -> bool {
+    Font::from_bytes(bytes, FontSettings::default()).is_ok()
+}
+
+/// The bytes a terminal pane renders with: its `font_file` when set, else the
+/// bundled bytes for its `font_family` (pane, else layout, else the default).
+/// A missing or unreadable file falls back to the family lookup — validation
+/// rejects such scores before export, so this is only a backstop.
+pub fn load_bytes_for(pane: &crate::model::Pane, layout: &crate::model::Layout) -> Vec<u8> {
+    if pane.kind == crate::model::PaneKind::Terminal {
+        if let Some(path) = pane.font_file.as_ref() {
+            if let Ok(data) = std::fs::read(path) {
+                if is_font(&data) {
+                    return data;
+                }
+            }
+        }
+    }
+    bytes(&display_name(
+        pane.font_family.as_deref(),
+        layout.font_family.as_deref(),
+    ))
+    .to_vec()
 }
 
 /// Load a font by wizard display string.
@@ -152,5 +204,82 @@ mod tests {
         let font = load_emoji();
         let metrics = font.metrics('\u{1F600}', 16.0);
         assert!(metrics.width > 0);
+    }
+
+    /// A temp copy of the bundled JetBrains bytes, for `font_file` tests.
+    fn font_file_copy(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "demostage-test-fontfile-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("face.ttf");
+        std::fs::write(&path, bytes("JetBrains Mono")).unwrap();
+        path
+    }
+
+    fn terminal_pane() -> crate::model::Pane {
+        crate::model::Pane {
+            id: "c".into(),
+            kind: crate::model::PaneKind::Terminal,
+            x: 0,
+            y: 0,
+            width: 100,
+            height: 100,
+            font_family: Some("DejaVu Sans Mono".into()),
+            font_size: Some(16),
+            font_file: None,
+            url: None,
+            theme: None,
+            reveal_at: None,
+            hide_at: None,
+            ignore_speed: false,
+        }
+    }
+
+    fn layout() -> crate::model::Layout {
+        crate::model::Layout {
+            width: 100,
+            height: 100,
+            fps: 15,
+            line_height: 1.0,
+            background: None,
+            font_family: None,
+            font_size: None,
+            panes: vec![],
+        }
+    }
+
+    #[test]
+    fn font_file_wins_over_font_family() {
+        let path = font_file_copy("wins");
+        let mut pane = terminal_pane();
+        pane.font_file = Some(path.clone());
+        let got = load_bytes_for(&pane, &layout());
+        assert_eq!(got, bytes("JetBrains Mono"));
+        assert_ne!(got, bytes("DejaVu Sans Mono").to_vec());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn browser_panes_ignore_font_file() {
+        let path = font_file_copy("browser");
+        let mut pane = terminal_pane();
+        pane.kind = crate::model::PaneKind::Browser;
+        pane.font_file = Some(path.clone());
+        let got = load_bytes_for(&pane, &layout());
+        assert_eq!(got, bytes("DejaVu Sans Mono"));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn is_font_accepts_bundled_fonts_and_rejects_noise() {
+        assert!(is_font(bytes("DejaVu Sans Mono")));
+        assert!(!is_font(b"not a font at all"));
+        assert!(!is_font(b""));
     }
 }

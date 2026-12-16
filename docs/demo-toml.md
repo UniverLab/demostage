@@ -112,6 +112,8 @@ background = "#0b0f14"
   height = 1080
   font_family = "monospace"   # terminal only
   font_size = 16              # terminal only
+  # font_file = "/path/to/SometypeMono.ttf"  # terminal only: a font file for
+  #   this pane alone (any extension); wins over font_family, ignored by browsers
 
   [[layout.panes]]
   id = "preview"
@@ -127,7 +129,9 @@ background = "#0b0f14"
 ```
 
 `demo record` validates the score before it runs: pane ids are unique, panes fit
-the canvas, and browser panes have a `url`.
+the canvas, browser panes have a `url`, the canvas is an even width and height,
+every pane is larger than zero, every terminal pane fits at least one cell,
+and every `font_file` exists, reads and parses as a font.
 
 `reveal_at`/`hide_at` (browser panes) window a pane in time: the terminal is the
 always-on background and each browser pane overlays it only inside its window —
@@ -151,9 +155,28 @@ Use it for a document that should remain readable at any export speed.
   ignore_speed = true   # pan at the 1x cap even when the demo is exported at 2x
 ```
 
-`line_height` (optional, default `1.2`) is the line spacing as a multiple of the
+`line_height` (optional, default `1.0`) is the line spacing as a multiple of the
 font size. `1.0` makes box-drawing characters (`│ ─ ┌ ┘ …`) join into continuous
 lines for TUIs; raise it (e.g. `1.25`) for airier, prose-style spacing.
+
+Every export (`gif`, `mp4`, `svg`) is exactly `[layout]` `width` x `height`;
+the canvas outside the panes is filled with `[layout]` `background`. Each
+terminal pane draws at its `x`, `y`, `width`, `height`, and its text grid is
+derived from the pane — never the other way round:
+
+```text
+cols = floor(width / cell_w)
+rows = floor(height / (font_size * line_height))
+```
+
+`cell_w` is the advance width of `M` at `font_size` in the pane's font, kept
+as a float until the floor. Text starts at the pane's top-left corner.
+
+`font_file` (terminal panes only) is the path to a TrueType or OpenType font
+file for that pane alone, whatever its extension. It wins over `font_family`;
+without it the pane uses `font_family` through the usual family lookup and
+fallback. Every export of the pane uses it, and the `svg` target embeds it.
+Browser panes ignore it.
 
 ## `[[timeline]]`
 

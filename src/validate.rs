@@ -4,14 +4,21 @@
 //! Pure and dependency-free: returns the list of problems found (empty = valid)
 //! so it is trivially unit-testable and reusable by `export`.
 
-use crate::model::{PaneKind, Score, Step};
+use crate::export::geometry;
+use crate::model::{Pane, PaneKind, Score, Step};
 
 /// Validate a score, returning a human-readable problem for each issue found.
 /// An empty result means the score is valid.
 pub fn validate(score: &Score) -> Vec<String> {
     let mut problems = Vec::new();
+    check_env(&mut problems, score);
+    check_layout(&mut problems, &score.layout);
+    check_timeline(&mut problems, score);
+    problems
+}
 
-    // ── Required environment (provided at export time, not stored) ────────
+/// Required environment (provided at export time, not stored).
+fn check_env(problems: &mut Vec<String>, score: &Score) {
     if let Some(env) = &score.env {
         for var in &env.requires {
             if std::env::var(var).is_err() {
@@ -21,13 +28,19 @@ pub fn validate(score: &Score) -> Vec<String> {
             }
         }
     }
+}
 
-    let layout = &score.layout;
-
-    // ── Canvas ────────────────────────────────────────────────────────────
+/// Canvas dimensions plus every pane on it.
+fn check_layout(problems: &mut Vec<String>, layout: &crate::model::Layout) {
     if layout.width == 0 || layout.height == 0 {
         problems.push(format!(
             "layout: width and height must be > 0 (got {}x{})",
+            layout.width, layout.height
+        ));
+    }
+    if layout.width % 2 == 1 || layout.height % 2 == 1 {
+        problems.push(format!(
+            "layout: width and height must be even (got {}x{})",
             layout.width, layout.height
         ));
     }
@@ -37,88 +50,158 @@ pub fn validate(score: &Score) -> Vec<String> {
     if layout.panes.is_empty() {
         problems.push("layout: at least one pane is required".to_string());
     }
-
-    // ── Panes ─────────────────────────────────────────────────────────────
     let mut seen = std::collections::HashSet::new();
     for pane in &layout.panes {
-        let id = &pane.id;
-        if !seen.insert(id.as_str()) {
-            problems.push(format!("pane '{id}': duplicate id"));
-        }
-        if pane.width == 0 || pane.height == 0 {
-            problems.push(format!("pane '{id}': width and height must be > 0"));
-        }
-        // Use u64 math to avoid overflow on absurd values.
-        let (right, bottom) = (
-            pane.x as u64 + pane.width as u64,
-            pane.y as u64 + pane.height as u64,
-        );
-        if right > layout.width as u64 || bottom > layout.height as u64 {
-            problems.push(format!(
-                "pane '{id}': extends beyond the {}x{} canvas (x={}, y={}, w={}, h={})",
-                layout.width, layout.height, pane.x, pane.y, pane.width, pane.height
-            ));
-        }
-        if pane.kind == PaneKind::Browser && pane.url.is_none() {
-            problems.push(format!("pane '{id}': browser panes require a `url`"));
-        }
+        check_pane(problems, pane, layout, &mut seen);
     }
+}
 
-    // ── Timeline (focus state machine + pane references) ──────────────────
+/// One pane: identity, bounds, kind requirements and the terminal grid.
+fn check_pane<'a>(
+    problems: &mut Vec<String>,
+    pane: &'a Pane,
+    layout: &crate::model::Layout,
+    seen: &mut std::collections::HashSet<&'a str>,
+) {
+    let id = &pane.id;
+    if !seen.insert(id.as_str()) {
+        problems.push(format!("pane '{id}': duplicate id"));
+    }
+    if pane.width == 0 || pane.height == 0 {
+        problems.push(format!("pane '{id}': width and height must be > 0"));
+    }
+    // Use u64 math to avoid overflow on absurd values.
+    let (right, bottom) = (
+        pane.x as u64 + pane.width as u64,
+        pane.y as u64 + pane.height as u64,
+    );
+    if right > layout.width as u64 || bottom > layout.height as u64 {
+        problems.push(format!(
+            "pane '{id}': extends beyond the {}x{} canvas (x={}, y={}, w={}, h={})",
+            layout.width, layout.height, pane.x, pane.y, pane.width, pane.height
+        ));
+    }
+    if pane.kind == PaneKind::Browser && pane.url.is_none() {
+        problems.push(format!("pane '{id}': browser panes require a `url`"));
+    }
+    if pane.kind == PaneKind::Terminal {
+        check_terminal_grid(problems, pane, layout);
+    }
+}
+
+/// Timeline (focus state machine + pane references).
+fn check_timeline(problems: &mut Vec<String>, score: &Score) {
+    let layout = &score.layout;
     let kind_of = |id: &str| layout.panes.iter().find(|p| p.id == id).map(|p| p.kind);
     let mut focused: Option<&str> = None;
     for (i, step) in score.timeline.iter().enumerate() {
-        let at = format!("timeline[{i}]");
-        match step {
-            Step::Focus { pane } => {
-                if let Some(pane_id) = pane {
-                    match kind_of(pane_id) {
-                        None => problems
-                            .push(format!("{at}: focus references unknown pane '{pane_id}'")),
-                        Some(_) => focused = Some(pane_id.as_str()),
-                    }
-                } else {
-                    problems.push(format!("{at}: focus must reference a 'pane'"));
-                }
-            }
-            Step::Type { .. } | Step::Keypress { .. } | Step::Secret { .. } => match focused {
-                None => problems.push(format!(
-                    "{at}: input with no focused pane (add a `focus` first)"
-                )),
-                Some(id) if kind_of(id) != Some(PaneKind::Terminal) => problems.push(format!(
-                    "{at}: input requires a focused terminal pane ('{id}' is a browser)"
-                )),
-                Some(_) => {}
-            },
-            Step::WaitForStdout { pane, .. } => {
-                check_target(
-                    &mut problems,
-                    &at,
-                    "wait_for_stdout",
-                    pane.as_deref().or(focused),
-                    &kind_of,
-                    PaneKind::Terminal,
-                );
-            }
-            Step::Scroll { pane, .. } => {
-                check_target(
-                    &mut problems,
-                    &at,
-                    "scroll",
-                    pane.as_deref().or(focused),
-                    &kind_of,
-                    PaneKind::Browser,
-                );
-            }
-            Step::Wait { .. }
-            | Step::WaitForQuiet { .. }
-            | Step::WaitForScreen { .. }
-            | Step::Caption { .. }
-            | Step::Terminate => {}
-        }
+        check_step(
+            problems,
+            &format!("timeline[{i}]"),
+            step,
+            &mut focused,
+            &kind_of,
+        );
     }
+}
 
-    problems
+/// One timeline step against the focus state machine.
+fn check_step<'a>(
+    problems: &mut Vec<String>,
+    at: &str,
+    step: &'a Step,
+    focused: &mut Option<&'a str>,
+    kind_of: &impl Fn(&str) -> Option<PaneKind>,
+) {
+    match step {
+        Step::Focus { pane } => {
+            if let Some(pane_id) = pane {
+                match kind_of(pane_id) {
+                    None => {
+                        problems.push(format!("{at}: focus references unknown pane '{pane_id}'"))
+                    }
+                    Some(_) => *focused = Some(pane_id.as_str()),
+                }
+            } else {
+                problems.push(format!("{at}: focus must reference a 'pane'"));
+            }
+        }
+        Step::Type { .. } | Step::Keypress { .. } | Step::Secret { .. } => match *focused {
+            None => problems.push(format!(
+                "{at}: input with no focused pane (add a `focus` first)"
+            )),
+            Some(id) if kind_of(id) != Some(PaneKind::Terminal) => problems.push(format!(
+                "{at}: input requires a focused terminal pane ('{id}' is a browser)"
+            )),
+            Some(_) => {}
+        },
+        Step::WaitForStdout { pane, .. } => {
+            check_target(
+                problems,
+                at,
+                "wait_for_stdout",
+                pane.as_deref().or(*focused),
+                kind_of,
+                PaneKind::Terminal,
+            );
+        }
+        Step::Scroll { pane, .. } => {
+            check_target(
+                problems,
+                at,
+                "scroll",
+                pane.as_deref().or(*focused),
+                kind_of,
+                PaneKind::Browser,
+            );
+        }
+        Step::Wait { .. }
+        | Step::WaitForQuiet { .. }
+        | Step::WaitForScreen { .. }
+        | Step::Caption { .. }
+        | Step::Terminate => {}
+    }
+}
+
+/// Check a terminal pane's font and derived grid: a `font_file` must exist,
+/// read and parse as a font, and the pane must fit at least one cell.
+fn check_terminal_grid(problems: &mut Vec<String>, pane: &Pane, layout: &crate::model::Layout) {
+    let font_bytes = match pane.font_file.as_ref() {
+        None => crate::fonts::bytes(&crate::fonts::display_name(
+            pane.font_family.as_deref(),
+            layout.font_family.as_deref(),
+        ))
+        .to_vec(),
+        Some(path) => match std::fs::read(path) {
+            Err(e) => {
+                problems.push(format!(
+                    "pane '{}': font_file '{}' is unreadable: {e}",
+                    pane.id,
+                    path.display()
+                ));
+                return;
+            }
+            Ok(data) if !crate::fonts::is_font(&data) => {
+                problems.push(format!(
+                    "pane '{}': font_file '{}' is not a valid TrueType/OpenType font",
+                    pane.id,
+                    path.display()
+                ));
+                return;
+            }
+            Ok(data) => data,
+        },
+    };
+    let px = geometry::pane_px(pane, layout);
+    let (cell_w, cell_h) =
+        geometry::cell_metrics(&font_bytes, px, geometry::line_height_of(layout));
+    let (cols, rows) = geometry::raw_grid(pane.width, pane.height, cell_w, cell_h);
+    if cols < 1 || rows < 1 {
+        problems.push(format!(
+            "pane '{}': {}x{} fits no cell (grid {cols}x{rows}) — grow the pane or shrink the font",
+            pane.id, pane.width, pane.height
+        ));
+    }
 }
 
 /// Shared check for steps that target a pane of an expected kind.
@@ -1061,5 +1144,127 @@ height = 0
         );
         let problems = validate(&s);
         assert!(problems.len() >= 3);
+    }
+
+    // ── Canvas/grid/font_file rules ─────────────────────────────────────────
+
+    fn canvas_score(w: u32, h: u32, pane_toml: &str) -> Score {
+        score_from(&format!(
+            r#"
+[demo]
+name = "t"
+[layout]
+width = {w}
+height = {h}
+  [[layout.panes]]
+  id = "c"
+  type = "terminal"
+  {pane_toml}
+"#,
+        ))
+    }
+
+    #[test]
+    fn rejects_an_odd_canvas() {
+        for (w, h) in [(201, 100), (100, 101)] {
+            let problems = validate(&canvas_score(
+                w,
+                h,
+                "x = 0\ny = 0\nwidth = 100\nheight = 100",
+            ));
+            assert!(
+                problems.iter().any(|p| p.contains("must be even")),
+                "{w}x{h}: got {problems:?}"
+            );
+        }
+        assert!(validate(&canvas_score(
+            100,
+            100,
+            "x = 0\ny = 0\nwidth = 100\nheight = 100"
+        ))
+        .is_empty());
+    }
+
+    #[test]
+    fn rejects_a_zero_size_pane() {
+        let problems = validate(&canvas_score(
+            100,
+            100,
+            "x = 0\ny = 0\nwidth = 0\nheight = 100",
+        ));
+        assert!(problems.iter().any(|p| p.contains("must be > 0")));
+    }
+
+    #[test]
+    fn rejects_a_terminal_grid_under_one_cell() {
+        let problems = validate(&canvas_score(
+            100,
+            100,
+            "x = 0\ny = 0\nwidth = 2\nheight = 2",
+        ));
+        assert!(
+            problems.iter().any(|p| p.contains("fits no cell")),
+            "got {problems:?}"
+        );
+    }
+
+    #[test]
+    fn rejects_a_missing_font_file() {
+        let problems = validate(&canvas_score(
+            100,
+            100,
+            "x = 0\ny = 0\nwidth = 100\nheight = 100\nfont_file = \"/no/such/font.ttf\"",
+        ));
+        assert!(
+            problems.iter().any(|p| p.contains("unreadable")),
+            "got {problems:?}"
+        );
+    }
+
+    #[test]
+    fn rejects_an_invalid_font_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "demostage-test-badfont-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bad.ttf");
+        std::fs::write(&path, b"not a font at all").unwrap();
+        let pane = format!(
+            "x = 0\ny = 0\nwidth = 100\nheight = 100\nfont_file = {:?}",
+            path.to_string_lossy()
+        );
+        let problems = validate(&canvas_score(100, 100, &pane));
+        assert!(
+            problems.iter().any(|p| p.contains("not a valid")),
+            "got {problems:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn accepts_a_valid_font_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "demostage-test-goodfont-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("good.ttf");
+        std::fs::write(&path, crate::fonts::bytes(crate::fonts::DEFAULT_FONT)).unwrap();
+        let pane = format!(
+            "x = 0\ny = 0\nwidth = 100\nheight = 100\nfont_file = {:?}",
+            path.to_string_lossy()
+        );
+        let problems = validate(&canvas_score(100, 100, &pane));
+        assert!(problems.is_empty(), "got {problems:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

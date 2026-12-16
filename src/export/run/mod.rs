@@ -20,9 +20,6 @@ mod pty;
 
 use pty::{finish, secret_step, type_step, CapturePty};
 
-/// Assumed monospace cell size (px), inverse of the normalizer's sizing.
-const CELL_W: u32 = 10;
-const CELL_H: u32 = 20;
 /// Built-in demo prompt (bash `PS1`): a realistic, generic Linux prompt —
 /// `user@demo:~$` with the Ubuntu-style green user@host and blue path — used when
 /// the score pins none. Generic on purpose (never the real user/host). Set
@@ -1156,7 +1153,13 @@ duration_ms = 200
             elapsed < Duration::from_secs(10),
             "teardown hung: took {elapsed:?}"
         );
-        assert_eq!(rec.cols, 80);
+        let want = crate::export::geometry::grid_for(
+            &score.layout.panes[0],
+            &score.layout,
+            &crate::fonts::load_bytes_for(&score.layout.panes[0], &score.layout),
+        );
+        assert_eq!(rec.cols as usize, want.cols, "pty sizes to the pane grid");
+        assert_eq!(rec.rows as usize, want.rows, "pty sizes to the pane grid");
     }
 
     // --- mutant-killing tests: key delay arms, step dispatch, timeline stop,

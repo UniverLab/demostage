@@ -4,8 +4,9 @@
 
 use std::path::Path;
 
+use super::animated::offset_group;
 use super::blocks::{block_rects, is_block};
-use super::font::{collect_poster_glyphs, embed_for};
+use super::font::{collect_poster_glyphs, embed_for, embed_for_bytes};
 use super::paint::{bg_rects, braille_dots, hex, is_braille, merge_runs, row_cells, run_text};
 use crate::error::{Error, Result};
 use crate::export::raster::{FrameSource, TextFrame};
@@ -80,6 +81,8 @@ pub fn encode(
 /// Single-terminal fast path, mirrors [`crate::export::gif::write_gif`]: build a
 /// [`FrameSource`], seek to the requested frame (no rasterizing of the frames
 /// in between) and emit its cell grid. `at_secs: None` means the last frame.
+/// The poster is exactly the layout canvas; an inset grid draws at the pane
+/// offset on the layout background.
 pub fn write_svg(path: &Path, rec: &Recording, score: &Score, at_secs: Option<f64>) -> Result<()> {
     let mut source = FrameSource::new(rec, score)?;
     // Clamp with the source's own count: `n_frames` uses `duration.max(dt)`,
@@ -88,11 +91,18 @@ pub fn write_svg(path: &Path, rec: &Recording, score: &Score, at_secs: Option<f6
     let at = frame_index(at_secs, score.layout.fps.max(1), source.n_frames());
     source.seek_frame(at);
     let frame = source.text_frame();
-    let (w, h) = source.dims();
-    encode(path, w, h, 0, |emit| {
-        emit(&PosterFrame::Cells(&frame));
-        Ok(())
-    })
+    let (w, h) = (score.layout.width as usize, score.layout.height as usize);
+    let (ox, oy) = source.origin();
+    let svg = poster_document_offset(
+        &frame,
+        w,
+        h,
+        ox,
+        oy,
+        source.font_bytes(),
+        source.font_display(),
+    )?;
+    std::fs::write(path, svg).map_err(|e| Error::io(path, e))
 }
 
 /// Pure frame selection, used by both `write_svg` and the staged arm: `None`
@@ -186,6 +196,44 @@ pub(crate) fn poster_document(tf: &TextFrame, w: usize, h: usize) -> Result<Stri
         out.push_str(&paint_braille_row(tf, row));
         out.push_str(&paint_text_row(tf, row));
     }
+    out.push_str("</svg>\n");
+    Ok(out)
+}
+
+/// The canvas-sized poster for an inset terminal: the grid draws at the pane
+/// offset `(ox, oy)` on the `w` x `h` canvas, embedded from `font_bytes` (the
+/// pane's `font_file`, else its family). A fullscreen pane emits no wrapper.
+pub(crate) fn poster_document_offset(
+    tf: &TextFrame,
+    w: usize,
+    h: usize,
+    ox: usize,
+    oy: usize,
+    font_bytes: &[u8],
+    display_name: &str,
+) -> Result<String> {
+    let face = embed_for_bytes(&collect_poster_glyphs(tf), font_bytes, display_name)?.1;
+    let mut out = String::new();
+    out.push_str(&format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" \
+         width=\"{w}\" height=\"{h}\" viewBox=\"0 0 {w} {h}\">\n"
+    ));
+    out.push_str(&format!("<style>\n{face}\n</style>\n"));
+    out.push_str(&format!(
+        "<rect x=\"0\" y=\"0\" width=\"{w}\" height=\"{h}\" rx=\"8\" fill=\"{}\"/>\n",
+        hex(tf.default_bg)
+    ));
+    let mut inner = String::new();
+    for rect in bg_rects(tf) {
+        inner.push_str(&rect);
+        inner.push('\n');
+    }
+    for row in 0..tf.rows {
+        inner.push_str(&paint_block_row(tf, row));
+        inner.push_str(&paint_braille_row(tf, row));
+        inner.push_str(&paint_text_row(tf, row));
+    }
+    out.push_str(&offset_group(ox, oy, &inner));
     out.push_str("</svg>\n");
     Ok(out)
 }
@@ -662,14 +710,14 @@ fps = 10
         .1;
         let expected = format!(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" \
-             width=\"100\" height=\"38\" viewBox=\"0 0 100 38\">\n\
+             width=\"100\" height=\"40\" viewBox=\"0 0 100 40\">\n\
              <style>\n{face}\n</style>\n\
-             <rect x=\"0\" y=\"0\" width=\"100\" height=\"38\" rx=\"8\" fill=\"#0b0f14\"/>\n\
-             <text x=\"0\" y=\"14\" font-family=\"'ds-term', 'DejaVu Sans Mono', monospace\" \
-             font-size=\"16\" fill=\"#c8c8c8\" textLength=\"20\" lengthAdjust=\"spacing\" \
+             <rect x=\"0\" y=\"0\" width=\"100\" height=\"40\" rx=\"8\" fill=\"#0b0f14\"/>\n\
+             <text x=\"0\" y=\"13\" font-family=\"'ds-term', 'DejaVu Sans Mono', monospace\" \
+             font-size=\"16\" fill=\"#c8c8c8\" textLength=\"18\" lengthAdjust=\"spacing\" \
              xml:space=\"preserve\">ab</text>\n\
-             <text x=\"0\" y=\"33\" font-family=\"'ds-term', 'DejaVu Sans Mono', monospace\" \
-             font-size=\"16\" fill=\"#c8c8c8\" textLength=\"20\" lengthAdjust=\"spacing\" \
+             <text x=\"0\" y=\"29\" font-family=\"'ds-term', 'DejaVu Sans Mono', monospace\" \
+             font-size=\"16\" fill=\"#c8c8c8\" textLength=\"18\" lengthAdjust=\"spacing\" \
              xml:space=\"preserve\">cd</text>\n\
              </svg>\n",
         );

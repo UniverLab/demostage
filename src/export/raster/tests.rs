@@ -246,7 +246,7 @@ fn parse_hex_invalid_hex() {
 }
 
 #[test]
-fn cell_size_from_font_size() {
+fn grid_uses_measured_advance_not_heuristic() {
     let score: Score = toml::from_str(
         r#"
 [demo]
@@ -265,38 +265,16 @@ height = 100
 "#,
     )
     .unwrap();
-    let (cw, ch) = cell_size(&score);
-    assert_eq!(cw, 12); // 20 * 0.6 = 12
-    assert_eq!(ch, 24); // 20 * 1.2 = 24
+    let pane = &score.layout.panes[0];
+    let bytes = crate::fonts::bytes(crate::fonts::DEFAULT_FONT);
+    let (cell_w, _) = crate::export::geometry::cell_metrics(bytes, 20.0, 1.0);
+    let grid = crate::export::geometry::grid_for(pane, &score.layout, bytes);
+    assert_eq!(grid.cell_w, cell_w.floor().max(1.0) as usize);
+    assert_eq!(grid.cols, (100.0 / cell_w).floor() as usize);
 }
 
 #[test]
-fn cell_size_default_font() {
-    let score: Score = toml::from_str(
-        r#"
-[demo]
-name = "t"
-[layout]
-width = 100
-height = 100
-  [[layout.panes]]
-  id = "c"
-  type = "terminal"
-  x = 0
-  y = 0
-  width = 100
-  height = 100
-"#,
-    )
-    .unwrap();
-    let (cw, ch) = cell_size(&score);
-    // Default px=16: cw=16*0.6=10, ch=16*1.2=19
-    assert_eq!(cw, 10);
-    assert_eq!(ch, 19);
-}
-
-#[test]
-fn cell_size_minimum_one() {
+fn grid_minimum_one() {
     let score: Score = toml::from_str(
         r#"
 [demo]
@@ -316,9 +294,14 @@ line_height = 0.3
 "#,
     )
     .unwrap();
-    let (cw, ch) = cell_size(&score);
-    assert!(cw >= 1);
-    assert!(ch >= 1);
+    let pane = &score.layout.panes[0];
+    let grid = crate::export::geometry::grid_for(
+        pane,
+        &score.layout,
+        crate::fonts::bytes(crate::fonts::DEFAULT_FONT),
+    );
+    assert!(grid.cols >= 1);
+    assert!(grid.rows >= 1);
 }
 
 #[test]
@@ -352,9 +335,57 @@ height = 480
     )
     .unwrap();
     let p = plan(&rec, &score);
-    assert_eq!(p.width, 80 * 12); // 80 cols * 12px cell_w
-    assert_eq!(p.height, 24 * 24); // 24 rows * 24px cell_h
+    assert_eq!(p.width, 800, "exports are exactly the layout canvas");
+    assert_eq!(p.height, 480, "exports are exactly the layout canvas");
     assert_eq!(p.fps, 15);
+}
+
+/// Frames are canvas-sized: the terminal sub-frame composites at the pane
+/// origin and the canvas outside the pane shows the layout background.
+#[test]
+fn render_frames_fill_the_canvas_around_an_inset_pane() {
+    use crate::export::run::Recording;
+    let rec = Recording {
+        cols: 80,
+        rows: 24,
+        title: "t".into(),
+        events: vec![(0.0, "hi".into())],
+        captions: vec![],
+        focuses: vec![],
+        duration: 0.2,
+    };
+    let score: Score = toml::from_str(
+        r##"
+[demo]
+name = "t"
+[layout]
+width = 1080
+height = 1080
+background = "#112233"
+  [[layout.panes]]
+  id = "c"
+  type = "terminal"
+  x = 140
+  y = 90
+  width = 800
+  height = 900
+  font_size = 16
+"##,
+    )
+    .unwrap();
+    let mut frames: Vec<Vec<u8>> = Vec::new();
+    let (plan, _) = render_frames(&rec, &score, |f| frames.push(f.to_vec())).unwrap();
+    assert_eq!((plan.width, plan.height), (1080, 1080));
+    assert!(!frames.is_empty(), "frames were produced");
+    let first = &frames[0];
+    assert_eq!(first.len(), 1080 * 1080 * 4);
+    assert_eq!(
+        &first[0..4],
+        &[0x11, 0x22, 0x33, 255],
+        "canvas corner is background"
+    );
+    let last = (1080 * 1080 - 1) * 4;
+    assert_eq!(&first[last..last + 4], &[0x11, 0x22, 0x33, 255]);
 }
 
 #[test]
@@ -826,9 +857,10 @@ height = 100
     .unwrap();
     let mut source = FrameSource::new(&rec, &score).unwrap();
     let frame = source.next_frame().unwrap();
-    // Should produce a valid RGBA buffer
-    assert_eq!(frame.len(), 4 * 10 * 2 * 19 * 4);
-    // All pixels should be the default background color
+    // The sub-frame is the pane's grid in pixels (derived, not the rec grid).
+    let (fw, fh) = source.dims();
+    assert_eq!(frame.len(), fw * fh * 4);
+    // All pixels should be fully opaque.
     for px in frame.as_chunks::<4>().0 {
         assert_eq!(px[3], 255);
     }
@@ -1164,8 +1196,13 @@ fn text_frame_exposes_colors_and_bold_per_cell() {
     source.seek_frame(0);
     let tf = source.text_frame();
 
-    assert_eq!(tf.cols, 8);
-    assert_eq!(tf.cells.len(), 8 * 2);
+    let want = crate::export::geometry::grid_for(
+        &score.layout.panes[0],
+        &score.layout,
+        &crate::fonts::load_bytes_for(&score.layout.panes[0], &score.layout),
+    );
+    assert_eq!(tf.cols, want.cols, "text frames use the pane grid");
+    assert_eq!(tf.cells.len(), want.cols * want.rows);
     assert_eq!(
         tf.cells[0],
         TextCell {

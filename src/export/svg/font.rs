@@ -94,6 +94,17 @@ pub fn embed_for(chars: &BTreeSet<char>, font_name: &str) -> Result<(String, Str
     Ok((text_family(font_name), font_face_css(&subset)))
 }
 
+/// The `(family, face_rule)` pair for `chars` in `font_bytes`, naming the
+/// score's font as the fallback. The raster path draws with the same bytes.
+pub fn embed_for_bytes(
+    chars: &BTreeSet<char>,
+    font_bytes: &[u8],
+    display_name: &str,
+) -> Result<(String, String)> {
+    let subset = subset_to_chars(font_bytes, chars)?;
+    Ok((text_family(display_name), font_face_css(&subset)))
+}
+
 /// The subset bytes behind a face rule's `data:` URI. Test seam: decoding
 /// has no production use, so it lives behind `cfg(test)`.
 #[cfg(test)]

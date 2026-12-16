@@ -637,6 +637,7 @@ duration_ms = 2100
             height: 100,
             font_family: None,
             font_size: None,
+            font_file: None,
             url: Some("https://x".into()),
             theme: None,
             reveal_at,

@@ -9,6 +9,7 @@
 
 pub mod browser;
 pub mod composite;
+pub mod geometry;
 pub mod gif;
 pub mod local_server;
 pub mod mp4;
@@ -143,15 +144,9 @@ fn render_with(
 
     let staged = stage::needs_stage(&score);
     let fps = score.layout.fps.max(1);
-    // Two distinct frame geometries:
-    //  - staged: compositing on the canvas → layout.width/height
-    //  - single-terminal: the pane grid → cols*cell_w × rows*cell_h
-    let (cw, ch) = if staged {
-        (score.layout.width as usize, score.layout.height as usize)
-    } else {
-        let plan = raster::plan(rec, &score);
-        (plan.width, plan.height)
-    };
+    // Every target renders at exactly the layout canvas: the terminal grid
+    // fits inside its pane, it never sizes the export.
+    let (cw, ch) = (score.layout.width as usize, score.layout.height as usize);
     let total_frames = (rec.duration * fps as f64).ceil() as usize + 1;
     let plan = RenderPlan {
         staged,
@@ -250,9 +245,9 @@ fn render_mp4(
 
 /// Draw one frame as vector text (the poster) — staged scores replay the stage
 /// and keep ONE composited frame, embedded as a base64 PNG in the SVG.
-/// Without `--at`, a single-terminal score exports the whole timeline as an
-/// animated SVG; staged scores refuse the animated path (no cell grid to walk)
-/// and must name `--at` for a poster.
+/// Without `--at`, a single-terminal score (inset or fullscreen) exports the
+/// whole timeline as an animated SVG; multi-pane scores refuse the animated
+/// path (no single cell grid to walk) and must name `--at` for a poster.
 fn render_svg(
     rec: &Recording,
     score: &Score,
@@ -264,9 +259,9 @@ fn render_svg(
     if at_secs.is_some() {
         return render_svg_poster(rec, score, plan, &path, at_secs);
     }
-    if plan.staged {
+    if !svg::is_single_terminal(score) {
         return Err(Error::Export(
-            svg::animated_refusal(score).expect("staged score without --at must refuse"),
+            svg::animated_refusal(score).expect("multi-pane score without --at must refuse"),
         ));
     }
     // Single terminal: walk the whole replay as vector states — the frames in
@@ -1121,20 +1116,14 @@ fps = 15
         assert_eq!(path, dir.join("t.mp4"));
         assert!(path.exists(), "mp4 file must be written");
 
-        // The render path resolved the pane grid's geometry (cols*cell_w by
-        // rows*cell_h), not the layout canvas, and the score's fps.
+        // The render path resolved the layout canvas, not the pane grid: the
+        // terminal grid fits inside its pane, it never sizes the export.
         let calls = encoder.calls.borrow();
         assert_eq!(calls.len(), 1, "the encoder must be driven exactly once");
         let (asked_path, w, h, fps, frames) = calls[0].clone();
         assert_eq!(asked_path, dir.join("t.mp4"));
-        // 80x24 cells of 10x19 px (font 16: 16*0.6 and 16*1.2) — the pane grid,
-        // NOT the 800x600 layout canvas, which only the staged path uses.
-        assert_eq!(
-            (w, h),
-            (80 * 10, 24 * 19),
-            "pane grid geometry, not the canvas"
-        );
-        assert_ne!((w, h), (800, 600), "a single terminal is not staged");
+        assert_eq!((w, h), (800, 600), "the layout canvas, not the pane grid");
+        assert_ne!((w, h), (80 * 10, 24 * 19), "never the old grid sizing");
         assert_eq!(fps, 15, "the score's fps");
         assert_eq!(frames, 16, "duration*fps + 1 frames");
         drop(calls);
@@ -1201,7 +1190,7 @@ fps = 15
         assert!(path.exists(), "mp4 file must be written");
 
         // A staged score renders at the layout canvas (800x600), NOT the pane
-        // grid — this is the branch a single terminal never reaches.
+        // grid — the same canvas a single terminal resolves to.
         let calls = encoder.calls.borrow();
         assert_eq!(calls.len(), 1, "the encoder must be driven exactly once");
         let (asked_path, w, h, fps, frames) = calls[0].clone();
@@ -1231,6 +1220,98 @@ fps = 15
         let path = render(&rec(), &score, Target::Svg, 1.0, Some(0.5)).unwrap();
         assert_eq!(path, dir.join("t-at-0.5.svg"));
         assert!(path.exists(), "poster file must be written");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A 1080x1080 layout with one inset terminal pane: every export is
+    /// exactly the canvas, whatever the font size.
+    fn inset_score(dir: &std::path::Path) -> Score {
+        let mut score: Score = toml::from_str(
+            r##"
+[demo]
+name = "t"
+[layout]
+width = 1080
+height = 1080
+fps = 15
+background = "#112233"
+  [[layout.panes]]
+  id = "main"
+  type = "terminal"
+  x = 140
+  y = 90
+  width = 800
+  height = 900
+  font_size = 16
+"##,
+        )
+        .unwrap();
+        score.demo.output_dir = dir.to_path_buf();
+        score
+    }
+
+    #[test]
+    fn render_gif_is_exactly_the_layout_canvas() {
+        let dir = render_dir("gif-canvas");
+        let score = inset_score(&dir);
+        let path = render(&rec(), &score, Target::Gif, 1.0, None).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(bytes.starts_with(b"GIF89a"), "a real gif container");
+        let w = u16::from_le_bytes([bytes[6], bytes[7]]) as usize;
+        let h = u16::from_le_bytes([bytes[8], bytes[9]]) as usize;
+        assert_eq!((w, h), (1080, 1080), "gif is exactly the canvas");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn render_mp4_is_exactly_the_layout_canvas() {
+        let dir = render_dir("mp4-canvas");
+        let score = inset_score(&dir);
+        let encoder = StubEncoder::new();
+        let path =
+            render_with(&rec(), &score, Target::Mp4, 1.0, None, encoder.as_encoder()).unwrap();
+        assert_eq!(path, dir.join("t.mp4"));
+        let calls = encoder.calls.borrow();
+        assert_eq!(calls.len(), 1, "the encoder must be driven exactly once");
+        assert_eq!((calls[0].1, calls[0].2), (1080, 1080));
+        assert!(calls[0].4 > 0, "frames were produced");
+        drop(calls);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn render_svg_animation_is_exactly_the_layout_canvas() {
+        let dir = render_dir("svg-canvas");
+        let score = inset_score(&dir);
+        let path = render(&rec(), &score, Target::Svg, 1.0, None).unwrap();
+        let doc = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            doc.contains("width=\"1080\" height=\"1080\""),
+            "svg is exactly the canvas"
+        );
+        assert!(
+            doc.contains("translate(140 90)"),
+            "the inset grid draws at the pane offset"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn render_svg_poster_is_exactly_the_layout_canvas() {
+        let dir = render_dir("svg-poster-canvas");
+        let score = inset_score(&dir);
+        let path = render(&rec(), &score, Target::Svg, 1.0, Some(0.5)).unwrap();
+        let doc = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            doc.contains("width=\"1080\" height=\"1080\""),
+            "poster is exactly the canvas"
+        );
+        // An inset terminal is a staged score, so the poster embeds the
+        // composited canvas frame (already drawn at the pane offset) as a PNG.
+        assert!(
+            doc.contains("data:image/png;base64,"),
+            "staged poster embeds one PNG frame"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
