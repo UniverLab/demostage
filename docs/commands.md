@@ -143,9 +143,11 @@ leaving no `.rec` — instead of recording an unready shell.
 > Skip `record` and render the faithful capture directly with `demo export --force`
 > (the `demo.rec` that `capture` already wrote).
 
-The score `record` runs is validated first (canvas/fps sane, pane ids unique and
-inside the canvas, browser panes have a `url`, every step targets the right kind of
-pane); it refuses to run an invalid score.
+The score `record` runs is validated first (canvas/fps sane with an even width
+and height, pane ids unique and inside the canvas, every pane larger than zero,
+browser panes have a `url`, every terminal pane fits at least one cell, every
+`font_file` exists, reads and parses as a font, every step targets the right kind
+of pane); it refuses to run an invalid score.
 
 ## `demo export`
 
