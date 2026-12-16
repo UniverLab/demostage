@@ -29,14 +29,19 @@ impl Score {
         super::load_toml(path)
     }
 
-    /// Render this score as a pretty TOML string.
+    /// Render this score as a pretty TOML string, with a numbered
+    /// `# N. summary` comment above each `[[timeline]]` step.
     pub fn to_toml(&self) -> Result<String> {
-        super::to_toml_string(self)
+        let raw = super::to_toml_string(self)?;
+        Ok(super::step_summary::annotate_timeline_toml(
+            &raw,
+            &self.timeline,
+        ))
     }
 
-    /// Write this score to a TOML file.
+    /// Write this score to a TOML file, renumbering the step comments.
     pub fn save(&self, path: &Path) -> Result<()> {
-        super::write_toml(path, self)
+        std::fs::write(path, self.to_toml()?).map_err(|e| crate::error::Error::io(path, e))
     }
 
     /// Find a pane by id.
@@ -846,6 +851,109 @@ height = 600
         assert!(rendered.contains("ignore_speed = true"));
         let reparsed: Score = toml::from_str(&rendered).unwrap();
         assert_eq!(score, reparsed);
+    }
+
+    /// Every `[[timeline]]` block carries a `# N. summary` comment, numbered
+    /// 1-based to match `demo edit` and the step messages.
+    #[test]
+    fn to_toml_numbers_each_timeline_step_from_one() {
+        let score: Score = toml::from_str(SPEC_EXAMPLE).unwrap();
+        let rendered = score.to_toml().unwrap();
+        let mut expected = 0_usize;
+        let mut prev = "";
+        for line in rendered.lines() {
+            if line == "[[timeline]]" {
+                expected += 1;
+                let want = format!(
+                    "# {expected}. {}",
+                    crate::model::step_summary(&score.timeline[expected - 1])
+                );
+                assert_eq!(prev, want, "step {expected} needs its numbered comment");
+            }
+            prev = line;
+        }
+        assert_eq!(expected, score.timeline.len());
+        assert!(rendered.contains("# 3. keypress enter"));
+    }
+
+    /// Reordering or deleting steps renumbers the comments from the new order.
+    #[test]
+    fn to_toml_renumbers_after_reorder_and_delete() {
+        let mut score: Score = toml::from_str(SPEC_EXAMPLE).unwrap();
+        score.timeline.remove(0);
+        let rendered = score.to_toml().unwrap();
+        assert!(rendered.contains("# 1. type \"opencode --agent --generate-report\""));
+        assert!(!rendered.contains("# 8."));
+        let mut score2: Score = toml::from_str(SPEC_EXAMPLE).unwrap();
+        score2.timeline.swap(0, 2);
+        let rendered2 = score2.to_toml().unwrap();
+        assert!(rendered2.contains("# 1. keypress enter"));
+    }
+
+    /// Old, wrong or missing number comments all load the same score: comments
+    /// are decoration, never data.
+    #[test]
+    fn load_ignores_stale_wrong_or_missing_numbers() {
+        let score: Score = toml::from_str(SPEC_EXAMPLE).unwrap();
+        let rendered = score.to_toml().unwrap();
+        // Ties this test to the feature: without numbered comments there is
+        // nothing stale/wrong/missing to ignore.
+        assert!(
+            rendered.contains("# 1."),
+            "to_toml must emit numbered comments"
+        );
+        let wrong = rendered
+            .lines()
+            .map(|l| {
+                if l.starts_with("# 1.") {
+                    "# 99. keypress enter"
+                } else {
+                    l
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let missing = rendered
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let from_numbered: Score = toml::from_str(&rendered).unwrap();
+        let from_wrong: Score = toml::from_str(&wrong).unwrap();
+        let from_missing: Score = toml::from_str(&missing).unwrap();
+        assert_eq!(from_numbered, score);
+        assert_eq!(from_wrong, score);
+        assert_eq!(from_missing, score);
+    }
+
+    /// A secret step's comment names only the prompt; the value is never
+    /// stored, so there is nothing to leak into the score file.
+    #[test]
+    fn secret_comment_keeps_prompt_and_round_trips() {
+        let toml_str = r#"
+[demo]
+name = "test"
+[layout]
+width = 800
+height = 600
+  [[layout.panes]]
+  id = "c"
+  type = "terminal"
+  x = 0
+  y = 0
+  width = 800
+  height = 600
+[[timeline]]
+action = "secret"
+prompt = "Vault passphrase:"
+[[timeline]]
+action = "terminate"
+"#;
+        let score: Score = toml::from_str(toml_str).unwrap();
+        let rendered = score.to_toml().unwrap();
+        assert!(rendered.contains("# 1. secret \"Vault passphrase:\""));
+        let reparsed: Score = toml::from_str(&rendered).unwrap();
+        assert_eq!(reparsed, score);
     }
 
     /// ignore_speed defaults to false and is absent from serialization when false.

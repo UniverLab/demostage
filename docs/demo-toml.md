@@ -206,24 +206,35 @@ Steps share one timeline, each tagged by `action`:
 | `scroll` | `direction`, `velocity?`, `duration_ms`, `pane?` | Scroll a browser pane. `direction` is `up` or `down` (default `down`); `up` starts at the bottom and pans to the top. `velocity` is `constant` (linear, default) or `ease_in_out` (smooth acceleration/deceleration). When several scroll steps target the same pane, the first wins. |
 | `terminate` | — | End the demo. |
 
+Every step carries a `# N. summary` comment with its 1-based number and the
+same one-line summary `demo edit` shows, so you can count entries when adding
+a step by hand. Every command that writes a score renumbers them from the
+current order; reading a score ignores them, so old, wrong or missing numbers
+load the same.
+
 ```toml
+# 1. focus → console (reveal)
 [[timeline]]
 action = "focus"
 pane = "console"
 
+# 2. type "cargo build --release"
 [[timeline]]
 action = "type"
 text = "cargo build --release"
 human_salt = true
 
+# 3. keypress enter
 [[timeline]]
 action = "keypress"
 key = "enter"
 
+# 4. wait_for_stdout "Finished"
 [[timeline]]
 action = "wait_for_stdout"
 match = "Finished"
 
+# 5. terminate
 [[timeline]]
 action = "terminate"
 ```
