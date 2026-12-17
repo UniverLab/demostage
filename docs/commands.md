@@ -148,7 +148,8 @@ larger than zero and even, fps sane, pane ids unique and inside the canvas,
 every pane's `width`/`height` each larger than zero, `font_size` larger than zero
 when set, `line_height` a number above 0, `font_family` a bundled font when set,
 browser panes have a `url`, every terminal pane fits at least one cell, every
-`font_file` exists, reads and parses as a font whatever its extension, every step
+`font_file` exists, reads and parses as a font whatever its extension, every
+`keypress` names a known key (see the key-names table in `demo-toml.md`), every step
 targets the right kind of pane); it refuses to run an invalid score.
 
 ## `demo export`
