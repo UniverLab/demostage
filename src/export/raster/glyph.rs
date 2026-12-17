@@ -82,3 +82,26 @@ impl GlyphBlit<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fonts;
+
+    #[test]
+    fn sometype_mono_missing_box_falls_back_to_dejavu() {
+        let primary = fonts::load("Sometype Mono");
+        assert!(!primary.has_glyph('─'), "Sometype Mono lacks U+2500");
+        let emoji = fonts::load_emoji();
+        let last_resort = fonts::load_last_resort();
+        let mut report = FallbackReport::new();
+        let (m, cov) =
+            rasterize_with_fallback(&primary, &emoji, &last_resort, '─', 16.0, &mut report);
+        assert!(m.width > 0 && !cov.is_empty(), "fallback drew the box");
+        let lines = report.format("t");
+        assert!(
+            lines.iter().any(|l| l.contains("DejaVu Sans Mono")),
+            "fallback recorded: {lines:?}"
+        );
+    }
+}

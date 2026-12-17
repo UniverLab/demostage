@@ -443,3 +443,54 @@ pub fn parse_hex(s: &str) -> Option<[u8; 3]> {
     let n = u32::from_str_radix(s, 16).ok()?;
     Some([(n >> 16) as u8, (n >> 8) as u8, n as u8])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::export::raster::FrameSource;
+    use crate::export::run::Recording;
+    use crate::model::Score;
+
+    #[test]
+    fn sometype_mono_frame_keeps_box_cell_width() {
+        let rec = Recording {
+            cols: 4,
+            rows: 1,
+            title: "t".into(),
+            events: vec![(0.0, "─".into())],
+            captions: vec![],
+            focuses: vec![],
+            duration: 0.1,
+        };
+        let score: Score = toml::from_str(
+            r#"
+[demo]
+name = "t"
+[layout]
+width = 100
+height = 100
+font_family = "Sometype Mono"
+  [[layout.panes]]
+  id = "c"
+  type = "terminal"
+  x = 0
+  y = 0
+  width = 100
+  height = 100
+"#,
+        )
+        .unwrap();
+        let mut source = FrameSource::new(&rec, &score).unwrap();
+        assert_eq!(source.font_display(), "Sometype Mono");
+        let frame = source.next_frame().unwrap();
+        let (fw, fh) = source.dims();
+        assert_eq!(frame.len(), fw * fh * 4);
+        assert!(box_arms('─').is_some(), "box takes the procedural path");
+        let grid = crate::export::geometry::grid_for(
+            &score.layout.panes[0],
+            &score.layout,
+            crate::fonts::bytes("Sometype Mono"),
+        );
+        assert_eq!((fw, fh), (grid.cols * grid.cell_w, grid.rows * grid.cell_h));
+    }
+}

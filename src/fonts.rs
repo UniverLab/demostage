@@ -31,6 +31,10 @@ const BUNDLED: &[BundledFont] = &[
         name: "Ubuntu Mono",
         bytes: include_bytes!("../assets/UbuntuMono.ttf"),
     },
+    BundledFont {
+        name: "Sometype Mono",
+        bytes: include_bytes!("../assets/SometypeMono-Regular.ttf"),
+    },
 ];
 
 /// Wizard display strings (shown in the capture prompt picker).
@@ -40,6 +44,7 @@ pub const FONT_NAMES: &[&str] = &[
     "IBM Plex Mono      (UniverLab landing font)",
     "Liberation Mono    (Courier New compatible)",
     "Ubuntu Mono        (compact, classic Ubuntu)",
+    "Sometype Mono       (UniverLab brand face)",
 ];
 
 /// Short key names stored in `layout.font_family`.
@@ -49,6 +54,7 @@ pub const FONT_KEYS: &[&str] = &[
     "IBM Plex Mono",
     "Liberation Mono",
     "Ubuntu Mono",
+    "Sometype Mono",
 ];
 
 /// Default font (first entry).
@@ -237,6 +243,22 @@ mod tests {
     #[test]
     fn parse_font_name_empty() {
         assert_eq!(parse_font_name(""), "");
+    }
+
+    #[test]
+    fn sometype_mono_is_bundled_and_loads() {
+        assert!(is_bundled("Sometype Mono"));
+        assert!(is_bundled("Sometype Mono       (UniverLab brand face)"));
+        assert_ne!(bytes("Sometype Mono"), bytes(DEFAULT_FONT));
+        assert!(is_font(bytes("Sometype Mono")));
+        let font = load("Sometype Mono");
+        assert!(font.metrics('A', 16.0).width > 0);
+    }
+
+    #[test]
+    fn default_font_is_still_dejavu() {
+        assert_eq!(DEFAULT_FONT, "DejaVu Sans Mono");
+        assert_eq!(BUNDLED[0].name, DEFAULT_FONT);
     }
 
     #[test]

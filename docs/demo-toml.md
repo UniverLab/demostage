@@ -112,7 +112,7 @@ background = "#0b0f14"
   height = 1080
   font_family = "JetBrains Mono"   # terminal only: one of the bundled fonts
   #   (DejaVu Sans Mono, JetBrains Mono, IBM Plex Mono, Liberation Mono,
-  #   Ubuntu Mono); the wizard's display strings work too
+  #   Ubuntu Mono, Sometype Mono); the wizard's display strings work too
   font_size = 16              # terminal only, must be > 0
   # font_file = "/path/to/SometypeMono.ttf"  # terminal only: a font file for
   #   this pane alone (any extension); wins over font_family, ignored by browsers

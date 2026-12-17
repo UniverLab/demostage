@@ -1516,6 +1516,17 @@ height = {h}
     }
 
     #[test]
+    fn accepts_sometype_mono_layout_and_pane_families() {
+        let problems = validate(&field_score("font_family = \"Sometype Mono\"", ""));
+        assert!(problems.is_empty(), "layout: got {problems:?}");
+        let problems = validate(&field_score("", "font_family = \"Sometype Mono\""));
+        assert!(problems.is_empty(), "pane: got {problems:?}");
+        let score = field_score("font_family = \"Sometype Mono\"", "");
+        let got = crate::fonts::load_bytes_for(&score.layout.panes[0], &score.layout).unwrap();
+        assert_eq!(got.as_slice(), crate::fonts::bytes("Sometype Mono"));
+    }
+
+    #[test]
     fn rejects_text_disguised_as_a_font_file() {
         let dir = std::env::temp_dir().join(format!(
             "demostage-test-textfont-{}-{}",

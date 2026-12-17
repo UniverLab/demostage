@@ -202,6 +202,23 @@ mod tests {
     }
 
     #[test]
+    fn sometype_mono_embeds_as_data_uri_subset() {
+        let chars: BTreeSet<char> = ['a', ' '].into();
+        assert_ne!(
+            bytes_for("Sometype Mono"),
+            bytes_for("DejaVu Sans Mono"),
+            "Sometype Mono must be its own bundled bytes"
+        );
+        let (family, face) = embed_for(&chars, "Sometype Mono").unwrap();
+        assert!(family.contains("Sometype Mono"), "fallback stack: {family}");
+        assert!(face.contains("@font-face"), "face rule: {face}");
+        assert!(face.contains("data:font/ttf;base64,"), "TTF URI: {face}");
+        let font = fontdue::Font::from_bytes(subset_bytes(&face), fontdue::FontSettings::default())
+            .unwrap();
+        assert!(font.has_glyph('a'));
+    }
+
+    #[test]
     fn characters_the_font_lacks_stay_out_of_the_subset() {
         let chars: BTreeSet<char> = ['a', '\u{1f680}'].into();
         assert!(
