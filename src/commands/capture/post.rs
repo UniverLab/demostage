@@ -1156,6 +1156,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The font chosen for the capture is the one its terminal pane renders
+    /// with: a default font on the pane itself would win over it.
+    #[test]
+    fn write_score_renders_the_pane_with_the_chosen_font() {
+        let dir = std::env::temp_dir().join(format!(
+            "demo-test-chosen-font-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let args = capture_args_in(&dir, false);
+        let raw = RawMacro {
+            meta: blank_meta(),
+            events: vec![],
+        };
+        write_score(&args, &raw, "demo", false, "", "Sometype Mono", vec![]).unwrap();
+        let score = Score::load(&dir.join("demo.toml")).unwrap();
+        let pane = &score.layout.panes[0];
+        assert_eq!(
+            crate::fonts::load_bytes_for(pane, &score.layout).unwrap(),
+            crate::fonts::bytes("Sometype Mono")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// write_score with --no-score returns None and still writes the
     /// recording. Kills `delete ! in write_score` at the no_score gate.
     #[test]
