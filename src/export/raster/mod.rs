@@ -117,6 +117,29 @@ pub fn plan(_rec: &Recording, score: &Score) -> Plan {
     }
 }
 
+/// Baseline distance from the cell top shared by every row: the tallest top
+/// extent over `0x21..=0x7E`, clamped so the deepest tail still fits, never
+/// above the font's own ascent. Moving the baseline up this way moves glyphs
+/// up, so middle-row top spill grows while bottom tails fit; the spill is
+/// legal (a glyph may use a neighbouring row's pixels) and only the canvas
+/// edges clip — handled per glyph by the edge clamp in [`cells`].
+fn fitted_ascent(font: &Font, px: f32, cell_h: f32) -> f32 {
+    let old = font
+        .horizontal_line_metrics(px)
+        .map(|m| m.ascent)
+        .unwrap_or(px * 0.8);
+    let mut top = 0.0f32;
+    let mut bottom = 0.0f32;
+    for code in 0x21u8..=0x7e {
+        let m = font.metrics(code as char, px);
+        top = top.max(m.height as f32 + m.ymin as f32);
+        if m.ymin < 0 {
+            bottom = bottom.max(-m.ymin as f32);
+        }
+    }
+    top.min(cell_h - bottom).min(old).max(0.0)
+}
+
 /// Canvas background fill for a score.
 fn canvas_bg(score: &Score) -> [u8; 3] {
     score
@@ -287,10 +310,7 @@ impl<'a> FrameSource<'a> {
         let emoji_font = fonts::load_emoji();
         let last_resort_font = fonts::load_last_resort();
         let default_bg = canvas_bg(score);
-        let ascent = font
-            .horizontal_line_metrics(px)
-            .map(|m| m.ascent)
-            .unwrap_or(px * 0.8);
+        let ascent = fitted_ascent(&font, px, cell_h as f32);
 
         let mut fallback_report = FallbackReport::with_primary_name(&font_name);
         let mut glyphs = HashMap::new();
@@ -567,5 +587,7 @@ fn fill_canvas(canvas: &mut [u8], bg: [u8; 3]) {
     }
 }
 
+#[cfg(test)]
+mod edge_tests;
 #[cfg(test)]
 mod tests;

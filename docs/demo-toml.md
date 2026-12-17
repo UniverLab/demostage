@@ -165,8 +165,10 @@ Use it for a document that should remain readable at any export speed.
 font size. It accepts any number above 0 with no clamping: `1.0` makes
 box-drawing characters (`│ ─ ┌ ┘ …`) join into continuous lines for TUIs, lower
 values (e.g. `0.8`) pack rows tighter, higher values (e.g. `1.25`) give airier,
-prose-style spacing. Zero, negative and non-numeric values are rejected by
-validation.
+prose-style spacing. Even at `1.0`, tails below the baseline (`p`, `y`, `[`, …)
+draw complete: a glyph may use pixels of the neighbouring row rather than being
+cut at its own row's edge. Zero, negative and non-numeric values are rejected
+by validation.
 
 Every export (`gif`, `mp4`, `svg`) is exactly `[layout]` `width` x `height`;
 the canvas outside the panes is filled with `[layout]` `background`. Each
