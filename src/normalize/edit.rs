@@ -55,102 +55,7 @@ enum Esc {
     PasteCsi(String),
 }
 
-/// Modifier bitmask values in CSI sequences (xterm-style).
-const MOD_SHIFT: u8 = 2;
-const MOD_ALT: u8 = 3;
-const MOD_CTRL: u8 = 5;
-const MOD_CTRL_SHIFT: u8 = 6;
-
-/// Decode a CSI modifier number into a prefix string like "shift-", "alt-", "ctrl+", etc.
-fn modifier_prefix(modifier: u8) -> &'static str {
-    match modifier {
-        MOD_SHIFT => "shift-",
-        MOD_ALT => "alt-",
-        4 => "alt+shift-", // alt(2) + shift but bitmask 4 in some terminals
-        MOD_CTRL => "ctrl+",
-        MOD_CTRL_SHIFT => "ctrl+shift-",
-        7 => "ctrl+alt-",
-        8 => "ctrl+alt+shift-",
-        _ => "",
-    }
-}
-
-/// Parse CSI params for a modified key: returns `(keycode, modifier)`. The
-/// modifier defaults to 0 (unmodified) when absent.
-fn parse_csi_params(params: &str) -> (u8, u8) {
-    if let Some((code_str, mod_str)) = params.split_once(';') {
-        let code = code_str.parse::<u8>().unwrap_or(0);
-        let modifier = mod_str.parse::<u8>().unwrap_or(0);
-        (code, modifier)
-    } else {
-        let code = params.parse::<u8>().unwrap_or(0);
-        (code, 0)
-    }
-}
-
-/// Map a CSI sequence (its parameters and final byte) to a key name, if known.
-/// Handles both unmodified keys (`\x1b[A`) and modifier combinations
-/// (`\x1b[1;2A` = Shift+Up, `\x1b[1;5A` = Ctrl+Up, etc.).
-fn csi_key(params: &str, final_byte: char) -> Option<String> {
-    let (code, modifier) = parse_csi_params(params);
-    let prefix = modifier_prefix(modifier);
-
-    let base = match final_byte {
-        'A' => Some("up"),
-        'B' => Some("down"),
-        'C' => Some("right"),
-        'D' => Some("left"),
-        'H' => Some("home"),
-        'F' => Some("end"),
-        'P' if modifier == 0 => Some("f1"),
-        'Q' if modifier == 0 => Some("f2"),
-        'R' if modifier == 0 => Some("f3"),
-        'S' if modifier == 0 => Some("f4"),
-        '~' => match code {
-            1 | 7 => Some("home"),
-            4 | 8 => Some("end"),
-            3 => Some("delete"),
-            5 => Some("pageup"),
-            6 => Some("pagedown"),
-            // VT220 function keys F1-F12
-            11 => Some("f1"),
-            12 => Some("f2"),
-            13 => Some("f3"),
-            14 => Some("f4"),
-            15 => Some("f5"),
-            17 => Some("f6"),
-            18 => Some("f7"),
-            19 => Some("f8"),
-            20 => Some("f9"),
-            21 => Some("f10"),
-            23 => Some("f11"),
-            24 => Some("f12"),
-            // Insert / Delete with modifiers
-            2 => Some("insert"),
-            _ => None,
-        },
-        _ => None,
-    };
-    base.map(|b| format!("{prefix}{b}"))
-}
-
-/// Map an SS3 sequence's final byte to a key name (application-mode arrows and function keys), if known.
-fn ss3_key(final_byte: char) -> Option<&'static str> {
-    match final_byte {
-        'A' => Some("up"),
-        'B' => Some("down"),
-        'C' => Some("right"),
-        'D' => Some("left"),
-        'H' => Some("home"),
-        'F' => Some("end"),
-        // Application-mode function keys F1-F4 (ESC O P/Q/R/S)
-        'P' => Some("f1"),
-        'Q' => Some("f2"),
-        'R' => Some("f3"),
-        'S' => Some("f4"),
-        _ => None,
-    }
-}
+use super::keys::{csi_key, ctrl_name, ss3_key};
 
 /// Drop OSC bodies that leaked without their `ESC ]` prefix — the old parser
 /// consumed `ESC` and discarded `]`, leaving fragments like `10;rgb:…` in the
@@ -247,6 +152,12 @@ struct ReconstructState {
     start_ms: u64,
     end_ms: u64,
     esc: Esc,
+    /// Generation counter bumped once per input event; compared against
+    /// `esc_chunk` to tell an Alt prefix (ESC and char in one event) from an
+    /// Esc keypress followed by text (separate events).
+    chunk: u64,
+    /// The generation in which the pending `Esc::Saw` was seen.
+    esc_chunk: u64,
 }
 
 impl ReconstructState {
@@ -257,6 +168,8 @@ impl ReconstructState {
             start_ms: 0,
             end_ms: 0,
             esc: Esc::None,
+            chunk: 0,
+            esc_chunk: 0,
         }
     }
 
@@ -273,8 +186,13 @@ impl ReconstructState {
         self.buf.clear();
     }
 
-    /// Feed one character of the replay, timestamped `t`.
-    fn feed_char(&mut self, ch: char, t: u64) {
+    /// Feed one character of the replay, timestamped `t`. `chunk_start` marks
+    /// the first character of an input event, so an ESC can be told apart
+    /// from the character that follows it (same event = Alt, next event = Esc).
+    fn feed_char(&mut self, ch: char, t: u64, chunk_start: bool) {
+        if chunk_start {
+            self.chunk += 1;
+        }
         // Take the escape state out so every handler can be its own method
         // (each one puts the advanced state back).
         let esc = std::mem::replace(&mut self.esc, Esc::None);
@@ -298,7 +216,10 @@ impl ReconstructState {
             Esc::Paste => self.feed_paste(ch, t),
             Esc::PasteSaw => self.feed_paste_saw(ch),
             Esc::PasteCsi(params) => self.feed_paste_csi(params, ch),
-            Esc::Saw => self.feed_saw(ch, t),
+            Esc::Saw => {
+                let same_chunk = self.chunk == self.esc_chunk;
+                self.feed_saw(ch, t, same_chunk)
+            }
             Esc::None => false,
         }
     }
@@ -405,9 +326,10 @@ impl ReconstructState {
     }
 
     /// An `ESC` was just seen: route the next character into a sequence, or —
-    /// when it does not start one — emit the `esc` keypress and let the
-    /// character be processed normally.
-    fn feed_saw(&mut self, ch: char, t: u64) -> bool {
+    /// when it does not start one — treat it as Alt plus that character when
+    /// both arrived in the same input event, else emit the `esc` keypress and
+    /// let the character be processed normally.
+    fn feed_saw(&mut self, ch: char, t: u64, same_chunk: bool) -> bool {
         match ch {
             '[' => self.esc = Esc::Csi(String::new()),
             'O' => self.esc = Esc::Ss3,
@@ -415,6 +337,16 @@ impl ReconstructState {
             'P' => self.esc = Esc::Str,
             '_' | '^' | 'X' => self.esc = Esc::Str,
             _ => {
+                if same_chunk && !ch.is_control() {
+                    // ESC + printable in one event: Alt+key (xterm Meta).
+                    self.flush();
+                    self.actions.push(Action::Key {
+                        key: format!("alt+{}", ch.to_ascii_lowercase()),
+                        t_ms: t,
+                    });
+                    self.esc = Esc::None;
+                    return true;
+                }
                 // ESC + unrecognized char: emit "esc" as a keypress
                 // and process the following character normally.
                 self.flush();
@@ -428,12 +360,24 @@ impl ReconstructState {
         }
         true
     }
+}
 
+/// Map a control character to its `ctrl+<key>` name, if it is a keyboard
+/// shortcut (Enter, Tab, Backspace and Esc keep their own names upstream).
+fn control_key(ch: char) -> Option<String> {
+    let byte = u8::try_from(ch as u32).ok()?;
+    ctrl_name(byte)
+}
+
+impl ReconstructState {
     /// Process a character that is not part of an escape sequence.
     fn feed_plain(&mut self, ch: char, t: u64) {
         match ch {
             // ESC: start of a special-key sequence.
-            '\u{1b}' => self.esc = Esc::Saw,
+            '\u{1b}' => {
+                self.esc = Esc::Saw;
+                self.esc_chunk = self.chunk;
+            }
             // Enter: submit. ALWAYS kept — a bare Enter accepts a selector
             // default, which interactive programs depend on.
             '\r' | '\n' => {
@@ -447,23 +391,18 @@ impl ReconstructState {
             '\u{7f}' | '\u{8}' => {
                 self.buf.pop();
             }
-            // Ctrl-U: kill the whole line.
-            '\u{15}' => self.buf.clear(),
-            // Ctrl-C: cancel — kept as a key so replay matches.
-            '\u{3}' => {
-                self.buf.clear();
-                self.actions.push(Action::Key {
-                    key: "ctrl+c".to_string(),
-                    t_ms: t,
-                });
-            }
-            // Ctrl-S: XOFF / save — kept as a key so replay matches.
-            '\u{13}' => {
-                self.flush();
-                self.actions.push(Action::Key {
-                    key: "ctrl+s".to_string(),
-                    t_ms: t,
-                });
+            // Ctrl-U: kill the whole line — or a real Ctrl+U keypress when
+            // there is no line to kill.
+            '\u{15}' => {
+                if self.buf.is_empty() {
+                    self.flush();
+                    self.actions.push(Action::Key {
+                        key: "ctrl+u".to_string(),
+                        t_ms: t,
+                    });
+                } else {
+                    self.buf.clear();
+                }
             }
             // Tab: completion / field navigation — kept as a key.
             '\t' => {
@@ -473,8 +412,15 @@ impl ReconstructState {
                     t_ms: t,
                 });
             }
-            // Ignore other stray control bytes (Bell, …).
-            c if c.is_control() => {}
+            // Every other keyboard control byte is a shortcut — kept as a
+            // `ctrl+<key>` step so replay sends the same byte.
+            c if c.is_control() => {
+                if let Some(key) = control_key(c) {
+                    self.flush();
+                    self.buf.clear();
+                    self.actions.push(Action::Key { key, t_ms: t });
+                }
+            }
             c => {
                 if self.buf.is_empty() {
                     self.start_ms = t;
@@ -500,12 +446,16 @@ impl ReconstructState {
 }
 
 /// Replay timestamped input chunks into an ordered list of clean actions.
+/// Each input event is one chunk: an ESC and the character after it form
+/// Alt+key only when they share a chunk, so a split Esc-then-text stays text.
 pub fn reconstruct(inputs: &[(u64, &str)]) -> Vec<Action> {
     let mut state = ReconstructState::new();
     for &(t, bytes) in inputs {
         let bytes = strip_orphan_osc_bodies(bytes);
+        let mut chunk_start = true;
         for ch in bytes.chars() {
-            state.feed_char(ch, t);
+            state.feed_char(ch, t, chunk_start);
+            chunk_start = false;
         }
     }
     state.finish()
@@ -654,10 +604,21 @@ mod tests {
 
     #[test]
     fn captures_esc_followed_by_text() {
-        // ESC followed by a normal character: emit "esc" then type the char.
-        let a = reconstruct(&[(0, "\u{1b}x")]);
+        // ESC and the character in separate events: "esc" then typed text.
+        let a = reconstruct(&[(0, "\u{1b}"), (10, "x")]);
         assert_eq!(keys(&a), vec!["esc"]);
         assert_eq!(typed(&a), vec!["x"]);
+    }
+
+    #[test]
+    fn captures_alt_when_esc_and_char_share_an_event() {
+        // ESC + printable in one event: Alt+key (xterm Meta), lowercased.
+        let a = reconstruct(&[(0, "\u{1b}x")]);
+        assert_eq!(keys(&a), vec!["alt+x"]);
+        assert!(typed(&a).is_empty());
+        // (X itself starts an SOS string, so B stands in for uppercase.)
+        let upper = reconstruct(&[(0, "\u{1b}B")]);
+        assert_eq!(keys(&upper), vec!["alt+b"]);
     }
 
     #[test]
@@ -696,69 +657,42 @@ mod tests {
         assert_eq!(keys(&a), vec!["shift-f5", "enter"]);
     }
 
-    // ── helper function coverage ──────────────────────────────────────
+    // Key-table unit tests live in `keys.rs`, next to the tables they pin.
 
     #[test]
-    fn modifier_prefix_values() {
-        assert_eq!(modifier_prefix(MOD_SHIFT), "shift-");
-        assert_eq!(modifier_prefix(MOD_ALT), "alt-");
-        assert_eq!(modifier_prefix(4), "alt+shift-");
-        assert_eq!(modifier_prefix(MOD_CTRL), "ctrl+");
-        assert_eq!(modifier_prefix(MOD_CTRL_SHIFT), "ctrl+shift-");
-        assert_eq!(modifier_prefix(7), "ctrl+alt-");
-        assert_eq!(modifier_prefix(8), "ctrl+alt+shift-");
-        assert_eq!(modifier_prefix(0), "");
+    fn keeps_every_ctrl_letter_as_a_key() {
+        let a = reconstruct(&[(0, "\u{1}hello\u{1a}\r")]);
+        assert_eq!(keys(&a), vec!["ctrl+a", "ctrl+z", "enter"]);
+        assert_eq!(typed(&a), vec!["hello"]);
     }
 
     #[test]
-    fn parse_csi_params_simple() {
-        assert_eq!(parse_csi_params("1"), (1, 0));
-        assert_eq!(parse_csi_params("5"), (5, 0));
+    fn ctrl_u_with_no_line_becomes_a_key() {
+        // Nothing typed: Ctrl+U is a real keypress, not a no-op clear.
+        let a = reconstruct(&[(0, "\u{15}")]);
+        assert_eq!(keys(&a), vec!["ctrl+u"]);
+        assert!(typed(&a).is_empty());
     }
 
     #[test]
-    fn parse_csi_params_with_modifier() {
-        assert_eq!(parse_csi_params("1;2"), (1, 2));
-        assert_eq!(parse_csi_params("1;5"), (1, 5));
+    fn maps_shift_tab() {
+        // Shift+Tab = ESC [ Z.
+        let a = reconstruct(&[(0, "\u{1b}[Z\r")]);
+        assert_eq!(keys(&a), vec!["shift-tab", "enter"]);
     }
 
     #[test]
-    fn csi_key_arrows() {
-        assert_eq!(csi_key("A", 'A'), Some("up".into()));
-        assert_eq!(csi_key("B", 'B'), Some("down".into()));
-        assert_eq!(csi_key("C", 'C'), Some("right".into()));
-        assert_eq!(csi_key("D", 'D'), Some("left".into()));
+    fn maps_modified_f1_with_shift() {
+        // Shift+F1 = ESC [ 1 ; 2 P (xterm form).
+        let a = reconstruct(&[(0, "\u{1b}[1;2P\r")]);
+        assert_eq!(keys(&a), vec!["shift-f1", "enter"]);
     }
 
     #[test]
-    fn csi_key_with_modifier() {
-        assert_eq!(csi_key("1;2", 'A'), Some("shift-up".into()));
-        assert_eq!(csi_key("1;5", 'C'), Some("ctrl+right".into()));
-    }
-
-    #[test]
-    fn csi_key_function_keys() {
-        assert_eq!(csi_key("12", '~'), Some("f2".into()));
-        assert_eq!(csi_key("15", '~'), Some("f5".into()));
-        assert_eq!(csi_key("24", '~'), Some("f12".into()));
-    }
-
-    #[test]
-    fn csi_key_unknown() {
-        assert_eq!(csi_key("99", 'X'), None);
-    }
-
-    #[test]
-    fn ss3_key_basic() {
-        assert_eq!(ss3_key('P'), Some("f1"));
-        assert_eq!(ss3_key('Q'), Some("f2"));
-        assert_eq!(ss3_key('R'), Some("f3"));
-        assert_eq!(ss3_key('S'), Some("f4"));
-    }
-
-    #[test]
-    fn ss3_key_unknown() {
-        assert_eq!(ss3_key('Z'), None);
+    fn maps_u_form_keys() {
+        // Ctrl+A sent as ESC [ 97 ; 5 u; Shift+Enter as ESC [ 13 ; 2 u.
+        let a = reconstruct(&[(0, "\u{1b}[97;5u\u{1b}[13;2u\r")]);
+        assert_eq!(keys(&a), vec!["ctrl+a", "shift-enter", "enter"]);
     }
 
     #[test]
@@ -800,10 +734,11 @@ mod tests {
     }
 
     #[test]
-    fn reconstruct_unknown_ctrl_char_dropped() {
-        // Ctrl+D (0x04) is silently dropped by the parser
+    fn reconstruct_ctrl_d_becomes_a_key() {
+        // Ctrl+D (0x04) is a shortcut like any other: kept, never dropped.
         let a = reconstruct(&[(0, "\u{4}")]);
-        assert!(a.is_empty());
+        assert_eq!(keys(&a), vec!["ctrl+d"]);
+        assert!(typed(&a).is_empty());
     }
 
     #[test]
@@ -853,10 +788,11 @@ mod tests {
 
     #[test]
     fn reconstruct_esc_with_unrecognized_char() {
-        // ESC followed by an unrecognized char should emit "esc" as a key
-        let a = reconstruct(&[(0, "\x1bZ")]);
+        // ESC and the char in separate events: "esc" as a key, then text.
+        let a = reconstruct(&[(0, "\u{1b}"), (10, "Z")]);
         let k = keys(&a);
         assert!(k.contains(&"esc"), "expected esc key");
+        assert_eq!(typed(&a), vec!["Z"]);
     }
 
     #[test]
@@ -909,13 +845,11 @@ mod tests {
     }
 
     #[test]
-    fn reconstruct_ctrl_c_clears_buffer() {
+    fn reconstruct_ctrl_c_keeps_text_before_it() {
         let a = reconstruct(&[(0, "abc\u{3}")]);
-        let t = typed(&a);
-        // ctrl+c clears the buffer
-        assert!(t.is_empty() || !t.iter().any(|s| s.contains("abc")));
-        let k = keys(&a);
-        assert!(k.contains(&"ctrl+c"));
+        // The typed run is flushed, then the key is kept.
+        assert_eq!(typed(&a), vec!["abc"]);
+        assert_eq!(keys(&a), vec!["ctrl+c"]);
     }
 
     #[test]
@@ -1064,11 +998,19 @@ mod tests {
     }
 
     #[test]
-    fn reconstruct_control_char_in_main_ignored() {
-        // Bell (0x07) and other control chars are ignored
+    fn reconstruct_control_char_in_main_becomes_ctrl_key() {
+        // Ctrl+G (0x07, bell) is a shortcut: kept as a key, splitting runs.
         let a = reconstruct(&[(0, "ab\u{7}cd")]);
-        let t = typed(&a);
-        assert_eq!(t, vec!["abcd"]);
+        assert_eq!(typed(&a), vec!["ab", "cd"]);
+        assert_eq!(keys(&a), vec!["ctrl+g"]);
+    }
+
+    #[test]
+    fn reconstruct_truly_ignored_control_bytes_stay_dropped() {
+        // NUL and FS are not keyboard shortcuts: silently dropped.
+        let a = reconstruct(&[(0, "ab\u{0}cd\u{1c}ef")]);
+        assert_eq!(typed(&a), vec!["abcdef"]);
+        assert!(keys(&a).is_empty());
     }
 
     #[test]

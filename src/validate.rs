@@ -96,6 +96,7 @@ fn check_timeline(problems: &mut Vec<String>, score: &Score) {
         check_step(
             problems,
             &format!("timeline[{i}]"),
+            i + 1,
             step,
             &mut focused,
             &kind_of,
@@ -107,10 +108,16 @@ fn check_timeline(problems: &mut Vec<String>, score: &Score) {
 fn check_step<'a>(
     problems: &mut Vec<String>,
     at: &str,
+    step_no: usize,
     step: &'a Step,
     focused: &mut Option<&'a str>,
     kind_of: &impl Fn(&str) -> Option<PaneKind>,
 ) {
+    if let Step::Keypress { key } = step {
+        if !crate::export::run::keys::is_known_key(key) {
+            problems.push(format!("{at} step {step_no}: unknown key '{key}'"));
+        }
+    }
     match step {
         Step::Focus { pane } => {
             if let Some(pane_id) = pane {
@@ -331,6 +338,73 @@ text = "ls"
 "#,
         );
         assert!(validate(&s).iter().any(|p| p.contains("no focused pane")));
+    }
+
+    #[test]
+    fn rejects_unknown_key_with_step_and_name() {
+        let s = score_from(
+            r#"
+[demo]
+name = "t"
+[layout]
+width = 100
+height = 100
+  [[layout.panes]]
+  id = "c"
+  type = "terminal"
+  x = 0
+  y = 0
+  width = 100
+  height = 100
+[[timeline]]
+action = "focus"
+pane = "c"
+[[timeline]]
+action = "keypress"
+key = "enter"
+[[timeline]]
+action = "keypress"
+key = "hyper-tab"
+"#,
+        );
+        let problems = validate(&s);
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("step 3") && p.contains("hyper-tab")),
+            "expected step number and key name, got: {problems:?}"
+        );
+    }
+
+    #[test]
+    fn accepts_every_known_key_name() {
+        let names = crate::export::run::keys::all_key_names();
+        assert!(!names.is_empty());
+        let mut toml = r#"
+[demo]
+name = "t"
+[layout]
+width = 100
+height = 100
+  [[layout.panes]]
+  id = "c"
+  type = "terminal"
+  x = 0
+  y = 0
+  width = 100
+  height = 100
+[[timeline]]
+action = "focus"
+pane = "c"
+"#
+        .to_string();
+        for name in &names {
+            toml.push_str("[[timeline]]\naction = \"keypress\"\nkey = \"");
+            toml.push_str(name);
+            toml.push_str("\"\n");
+        }
+        let s = score_from(&toml);
+        assert!(validate(&s).is_empty());
     }
 
     #[test]

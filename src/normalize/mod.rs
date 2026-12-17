@@ -5,6 +5,7 @@
 //! - §3.3 idle trimming → bounded settle waits + trimmed tail, here
 
 mod edit;
+pub(crate) mod keys;
 mod rng;
 pub mod salt;
 

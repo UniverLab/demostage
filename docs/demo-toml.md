@@ -196,7 +196,7 @@ Steps share one timeline, each tagged by `action`:
 |---|---|---|
 | `focus` | `pane` | Make a pane the active input target. |
 | `type` | `text`, `human_salt?` | Type into the focused terminal. |
-| `keypress` | `key` | Press a named key — `enter`, `tab`, `esc`, `up`, `ctrl+c`, … |
+| `keypress` | `key` | Press a named key (see the key-names table below). |
 | `wait` | `duration_ms` | Hold for a fixed time. |
 | `wait_for_stdout` | `match`, `pane?` | Block until a substring appears in the raw output. |
 | `wait_for_quiet` | `quiet_ms`, `max_ms?` | Block until the output has been silent this long. |
@@ -205,6 +205,24 @@ Steps share one timeline, each tagged by `action`:
 | `secret` | `prompt` | Re-supply a secret at this point on `demo record` (the value is asked for, never stored). |
 | `scroll` | `direction`, `velocity?`, `duration_ms`, `pane?` | Scroll a browser pane. `direction` is `up` or `down` (default `down`); `up` starts at the bottom and pans to the top. `velocity` is `constant` (linear, default) or `ease_in_out` (smooth acceleration/deceleration). When several scroll steps target the same pane, the first wins. |
 | `terminate` | — | End the demo. |
+
+### `keypress` key names
+
+Every name the normalizer can write — and the only names `demo record` accepts:
+
+| Keys | Names |
+|---|---|
+| Submit and edit | `enter` (also `return`), `tab`, `space`, `esc` (also `escape`), `backspace` |
+| Arrows | `up`, `down`, `left`, `right` |
+| Navigation | `home`, `end`, `insert`, `delete`, `pageup`, `pagedown` |
+| Function keys | `f1` … `f12` |
+| Shifted Tab | `shift-tab` |
+| Ctrl plus a letter | `ctrl+a` … `ctrl+z` |
+| Alt plus a character | `alt+a` … `alt+z`, `alt+0` … `alt+9` |
+| A modifier plus an arrow, navigation, function, `enter`, `tab`, `space`, `backspace`, letter or digit key | `shift-`, `alt-`, `ctrl+`, `ctrl+shift-`, `ctrl+alt-`, `ctrl+alt+shift-` or `alt+shift-` in front — e.g. `shift-up`, `ctrl+f5`, `alt+shift-left`, `shift-enter`, `shift-a` |
+| A single character | sends itself |
+
+An unknown name fails `demo record` and validation with the step number and the key name. The runner never substitutes `enter` for a name it does not know.
 
 Every step carries a `# N. summary` comment with its 1-based number and the
 same one-line summary `demo edit` shows, so you can count entries when adding
