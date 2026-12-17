@@ -1,6 +1,6 @@
 [package]
 name = "demo-stage"
-version = "0.4.1"
+version = "0.5.0"
 edition = "2021"
 description = "Demos as Code — declarative terminal capture and multi-scene orchestration"
 license = "MIT OR Apache-2.0"
