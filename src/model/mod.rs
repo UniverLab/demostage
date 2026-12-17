@@ -7,9 +7,11 @@
 
 mod demo;
 mod macro_raw;
+mod step_summary;
 
 pub use demo::*;
 pub use macro_raw::*;
+pub use step_summary::{annotate_timeline_toml, step_summary};
 
 use std::path::Path;
 

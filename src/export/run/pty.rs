@@ -19,8 +19,8 @@ use crate::normalize::Rng;
 
 use super::{
     collect, default_prompt_for, drain_until_quiet, is_zsh, recent_contains, secret_needle,
-    sh_single_quote, sleep_collecting, wait_for, wait_for_marker, CELL_H, CELL_W, EXIT_GRACE_MS,
-    PREROLL_MAX_MS, PREROLL_QUIET_MS, READER_JOIN_MS,
+    sh_single_quote, sleep_collecting, wait_for, wait_for_marker, EXIT_GRACE_MS, PREROLL_MAX_MS,
+    PREROLL_QUIET_MS, READER_JOIN_MS,
 };
 
 /// Upper bound on [`pump_pty_output`] passes: at 4 KiB per chunk this is far
@@ -94,8 +94,11 @@ impl CapturePty {
     /// Open the PTY sized to `pane`, start the shell with the score's prompt
     /// forced, and start the reader thread that collects its output.
     pub(super) fn new(score: &Score, pane: &crate::model::Pane) -> Result<Self> {
-        let cols = (pane.width / CELL_W).clamp(1, 1000) as u16;
-        let rows = (pane.height / CELL_H).clamp(1, 1000) as u16;
+        let font_bytes = crate::fonts::load_bytes_for(pane, &score.layout)
+            .map_err(|e| Error::Export(e.to_string()))?;
+        let grid = super::super::geometry::grid_for(pane, &score.layout, &font_bytes);
+        let cols = grid.cols.clamp(1, 1000) as u16;
+        let rows = grid.rows.clamp(1, 1000) as u16;
 
         let pair = native_pty_system()
             .openpty(PtySize {

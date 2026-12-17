@@ -16,13 +16,12 @@ use crate::error::{Error, Result};
 use crate::model::{PaneKind, Score, Step};
 use crate::normalize::Rng;
 
+pub(crate) mod keys;
 mod pty;
 
+use keys::key_to_bytes;
 use pty::{finish, secret_step, type_step, CapturePty};
 
-/// Assumed monospace cell size (px), inverse of the normalizer's sizing.
-const CELL_W: u32 = 10;
-const CELL_H: u32 = 20;
 /// Built-in demo prompt (bash `PS1`): a realistic, generic Linux prompt —
 /// `user@demo:~$` with the Ubuntu-style green user@host and blue path — used when
 /// the score pins none. Generic on purpose (never the real user/host). Set
@@ -119,9 +118,14 @@ struct StepRunner<'a> {
     t0: Instant,
 }
 
-/// Type one keypress into the PTY, giving TUIs extra time for ESC.
+/// Type one keypress into the PTY, giving TUIs extra time for ESC. An unknown
+/// key sends nothing — validation rejects it before a run, and replaying it
+/// as Enter would drive the wrong UI.
 fn press_key_step(key: &str, pty: &mut CapturePty, events: &mut Vec<(f64, String)>, t0: Instant) {
-    let _ = pty.writer.write_all(&key_to_bytes(key));
+    let Some(bytes) = key_to_bytes(key) else {
+        return;
+    };
+    let _ = pty.writer.write_all(&bytes);
     let _ = pty.writer.flush();
     let delay = key_delay(key);
     sleep_collecting(delay, events, &pty.rx, t0);
@@ -592,137 +596,6 @@ pub fn sh_single_quote(s: &str) -> String {
     out
 }
 
-/// Translate a named key into the bytes a terminal expects.
-fn key_to_bytes(key: &str) -> Vec<u8> {
-    match key.to_ascii_lowercase().as_str() {
-        "enter" | "return" | "\\n" => vec![b'\r'],
-        "tab" => vec![b'\t'],
-        "space" => vec![b' '],
-        "esc" | "escape" => vec![0x1b],
-        "backspace" => vec![0x7f],
-        "up" => vec![0x1b, b'[', b'A'],
-        "down" => vec![0x1b, b'[', b'B'],
-        "right" => vec![0x1b, b'[', b'C'],
-        "left" => vec![0x1b, b'[', b'D'],
-        "home" => vec![0x1b, b'[', b'H'],
-        "end" => vec![0x1b, b'[', b'F'],
-        "insert" => vec![0x1b, b'[', b'2', b'~'],
-        "delete" => vec![0x1b, b'[', b'3', b'~'],
-        "pageup" => vec![0x1b, b'[', b'5', b'~'],
-        "pagedown" => vec![0x1b, b'[', b'6', b'~'],
-        // Function keys F1-F12 as CSI sequences (xterm/vt220 standard).
-        "f1" => vec![0x1b, b'[', b'1', b'1', b'~'],
-        "f2" => vec![0x1b, b'[', b'1', b'2', b'~'],
-        "f3" => vec![0x1b, b'[', b'1', b'3', b'~'],
-        "f4" => vec![0x1b, b'[', b'1', b'4', b'~'],
-        "f5" => vec![0x1b, b'[', b'1', b'5', b'~'],
-        "f6" => vec![0x1b, b'[', b'1', b'7', b'~'],
-        "f7" => vec![0x1b, b'[', b'1', b'8', b'~'],
-        "f8" => vec![0x1b, b'[', b'1', b'9', b'~'],
-        "f9" => vec![0x1b, b'[', b'2', b'0', b'~'],
-        "f10" => vec![0x1b, b'[', b'2', b'1', b'~'],
-        "f11" => vec![0x1b, b'[', b'2', b'3', b'~'],
-        "f12" => vec![0x1b, b'[', b'2', b'4', b'~'],
-        "ctrl+c" => vec![0x03],
-        "ctrl+d" => vec![0x04],
-        "ctrl+u" => vec![0x15],
-        "ctrl+l" => vec![0x0c],
-        other => {
-            // modifier + arrow/function key: "shift-up", "ctrl+up", "alt-f5", etc.
-            if let Some(rest) = parse_modifier_key(other) {
-                return rest;
-            }
-            // ctrl+<letter>
-            if let Some(letter) = other.strip_prefix("ctrl+") {
-                if let Some(c) = letter.chars().next() {
-                    if c.is_ascii_alphabetic() {
-                        return vec![(c.to_ascii_lowercase() as u8) - b'a' + 1];
-                    }
-                }
-            }
-            // a single character → itself; otherwise Enter as a safe default
-            let mut chars = other.chars();
-            match (chars.next(), chars.next()) {
-                (Some(c), None) => c.to_string().into_bytes(),
-                _ => vec![b'\r'],
-            }
-        }
-    }
-}
-
-/// CSI modifier number for xterm-style encoding.
-fn modifier_code(name: &str) -> Option<u8> {
-    match name {
-        "shift" => Some(2),
-        "alt" => Some(3),
-        "ctrl" => Some(5),
-        "ctrl+shift" | "shift+ctrl" => Some(6),
-        "ctrl+alt" | "alt+ctrl" => Some(7),
-        _ => None,
-    }
-}
-
-/// Arrow/function key code for CSI sequences.
-fn arrow_code(key: &str) -> Option<(u8, char)> {
-    match key {
-        "up" => Some((1, 'A')),
-        "down" => Some((1, 'B')),
-        "right" => Some((1, 'C')),
-        "left" => Some((1, 'D')),
-        "home" => Some((1, 'H')),
-        "end" => Some((1, 'F')),
-        "insert" => Some((2, '~')),
-        "delete" => Some((3, '~')),
-        "pageup" => Some((5, '~')),
-        "pagedown" => Some((6, '~')),
-        "f1" => Some((11, '~')),
-        "f2" => Some((12, '~')),
-        "f3" => Some((13, '~')),
-        "f4" => Some((14, '~')),
-        "f5" => Some((15, '~')),
-        "f6" => Some((17, '~')),
-        "f7" => Some((18, '~')),
-        "f8" => Some((19, '~')),
-        "f9" => Some((20, '~')),
-        "f10" => Some((21, '~')),
-        "f11" => Some((23, '~')),
-        "f12" => Some((24, '~')),
-        _ => None,
-    }
-}
-
-/// Try to parse a modified key like "shift-up", "ctrl+f5", "alt-home" into
-/// the corresponding CSI byte sequence.
-fn parse_modifier_key(key: &str) -> Option<Vec<u8>> {
-    // Try "modifier-key" or "modifier+key" separators.
-    let (mod_name, base_key) = if let Some(pos) = key.find('-') {
-        (&key[..pos], &key[pos + 1..])
-    } else {
-        let pos = key.find('+')?;
-        (&key[..pos], &key[pos + 1..])
-    };
-    let mod_code = modifier_code(mod_name)?;
-    let (code, final_byte) = arrow_code(base_key)?;
-    // Unmodified: emit plain CSI sequence without modifier param.
-    if mod_code == 0 {
-        return None;
-    }
-    let mut seq = vec![0x1b, b'['];
-    if final_byte == '~' {
-        // e.g. \x1b[15;2~ (Shift+F5)
-        seq.extend_from_slice(code.to_string().as_bytes());
-        seq.push(b';');
-        seq.push(b'0' + mod_code);
-        seq.push(b'~');
-    } else {
-        // e.g. \x1b[1;2A (Shift+Up)
-        seq.extend_from_slice(b"1;");
-        seq.push(b'0' + mod_code);
-        seq.push(final_byte as u8);
-    }
-    Some(seq)
-}
-
 /// Empty `HOME` for the tests that drive a real shell through
 /// [`CapturePty::new`]: the developer's `~/.bashrc` is out of the suite's
 /// control, and on this machine its terminal-integration pre block re-execs
@@ -746,59 +619,7 @@ fn isolate_home() {
 mod tests {
     use super::*;
 
-    #[test]
-    fn maps_named_keys() {
-        assert_eq!(key_to_bytes("enter"), vec![b'\r']);
-        assert_eq!(key_to_bytes("ctrl+c"), vec![0x03]);
-        assert_eq!(key_to_bytes("ctrl+s"), vec![0x13]);
-        assert_eq!(key_to_bytes("ctrl+a"), vec![0x01]);
-        assert_eq!(key_to_bytes("tab"), vec![b'\t']);
-        assert_eq!(key_to_bytes("a"), b"a".to_vec());
-        assert_eq!(key_to_bytes("up"), vec![0x1b, b'[', b'A']);
-    }
-
-    #[test]
-    fn maps_function_keys_to_csi() {
-        // F1 = ESC [ 1 1 ~
-        assert_eq!(key_to_bytes("f1"), vec![0x1b, b'[', b'1', b'1', b'~']);
-        // F2 = ESC [ 1 2 ~
-        assert_eq!(key_to_bytes("f2"), vec![0x1b, b'[', b'1', b'2', b'~']);
-        // F12 = ESC [ 2 4 ~
-        assert_eq!(key_to_bytes("f12"), vec![0x1b, b'[', b'2', b'4', b'~']);
-    }
-
-    #[test]
-    fn maps_modified_arrow_keys() {
-        // Shift+Up = ESC [ 1 ; 2 A
-        assert_eq!(
-            key_to_bytes("shift-up"),
-            vec![0x1b, b'[', b'1', b';', b'2', b'A']
-        );
-        // Ctrl+Down = ESC [ 1 ; 5 B
-        assert_eq!(
-            key_to_bytes("ctrl-down"),
-            vec![0x1b, b'[', b'1', b';', b'5', b'B']
-        );
-        // Alt+Right = ESC [ 1 ; 3 C
-        assert_eq!(
-            key_to_bytes("alt-right"),
-            vec![0x1b, b'[', b'1', b';', b'3', b'C']
-        );
-    }
-
-    #[test]
-    fn maps_modified_function_keys() {
-        // Shift+F5 = ESC [ 1 5 ; 2 ~
-        assert_eq!(
-            key_to_bytes("shift-f5"),
-            vec![0x1b, b'[', b'1', b'5', b';', b'2', b'~']
-        );
-        // Ctrl+F12 = ESC [ 2 4 ; 5 ~
-        assert_eq!(
-            key_to_bytes("ctrl-f12"),
-            vec![0x1b, b'[', b'2', b'4', b';', b'5', b'~']
-        );
-    }
+    // Key-name mapping tests live in `keys.rs`, next to the tables they pin.
 
     #[test]
     fn single_quotes_prompts_safely() {
@@ -833,81 +654,19 @@ mod tests {
         assert_eq!(p, DEFAULT_PROMPT);
     }
 
+    /// An unknown key sends nothing (never Enter): the runner must not drive
+    /// the wrong UI for a name it does not know.
     #[test]
-    fn key_to_bytes_special_keys() {
-        assert_eq!(key_to_bytes("space"), vec![b' ']);
-        assert_eq!(key_to_bytes("esc"), vec![0x1b]);
-        assert_eq!(key_to_bytes("escape"), vec![0x1b]);
-        assert_eq!(key_to_bytes("backspace"), vec![0x7f]);
-        assert_eq!(key_to_bytes("delete"), vec![0x1b, b'[', b'3', b'~']);
-        assert_eq!(key_to_bytes("insert"), vec![0x1b, b'[', b'2', b'~']);
-        assert_eq!(key_to_bytes("home"), vec![0x1b, b'[', b'H']);
-        assert_eq!(key_to_bytes("end"), vec![0x1b, b'[', b'F']);
-        assert_eq!(key_to_bytes("pageup"), vec![0x1b, b'[', b'5', b'~']);
-        assert_eq!(key_to_bytes("pagedown"), vec![0x1b, b'[', b'6', b'~']);
-    }
-
-    #[test]
-    fn key_to_bytes_ctrl_keys() {
-        assert_eq!(key_to_bytes("ctrl+d"), vec![0x04]);
-        assert_eq!(key_to_bytes("ctrl+u"), vec![0x15]);
-        assert_eq!(key_to_bytes("ctrl+l"), vec![0x0c]);
-    }
-
-    #[test]
-    fn key_to_bytes_unknown_falls_back_to_enter() {
-        // Multiple chars → enter
-        assert_eq!(key_to_bytes("unknown"), vec![b'\r']);
-    }
-
-    #[test]
-    fn key_to_bytes_single_char() {
-        assert_eq!(key_to_bytes("x"), b"x".to_vec());
-        // Note: to_ascii_lowercase is applied, so "Z" becomes "z"
-        assert_eq!(key_to_bytes("Z"), b"z".to_vec());
-    }
-
-    #[test]
-    fn modifier_code_values() {
-        assert_eq!(modifier_code("shift"), Some(2));
-        assert_eq!(modifier_code("alt"), Some(3));
-        assert_eq!(modifier_code("ctrl"), Some(5));
-        assert_eq!(modifier_code("ctrl+shift"), Some(6));
-        assert_eq!(modifier_code("ctrl+alt"), Some(7));
-        assert_eq!(modifier_code("unknown"), None);
-    }
-
-    #[test]
-    fn arrow_code_values() {
-        assert_eq!(arrow_code("up"), Some((1, 'A')));
-        assert_eq!(arrow_code("down"), Some((1, 'B')));
-        assert_eq!(arrow_code("right"), Some((1, 'C')));
-        assert_eq!(arrow_code("left"), Some((1, 'D')));
-        assert_eq!(arrow_code("f1"), Some((11, '~')));
-        assert_eq!(arrow_code("f12"), Some((24, '~')));
-        assert_eq!(arrow_code("unknown"), None);
-    }
-
-    #[test]
-    fn parse_modifier_key_valid() {
-        let seq = parse_modifier_key("shift-up").unwrap();
-        assert_eq!(seq, vec![0x1b, b'[', b'1', b';', b'2', b'A']);
-    }
-
-    #[test]
-    fn parse_modifier_key_with_plus_separator() {
-        let seq = parse_modifier_key("ctrl+home").unwrap();
-        assert_eq!(seq, vec![0x1b, b'[', b'1', b';', b'5', b'H']);
-    }
-
-    #[test]
-    fn parse_modifier_key_unknown_mod() {
-        assert!(parse_modifier_key("super-up").is_none());
-    }
-
-    #[test]
-    fn parse_modifier_key_unknown_arrow() {
-        assert!(parse_modifier_key("shift-unknown").is_none());
+    fn press_key_step_skips_unknown_keys() {
+        let (mut pty, writer, _tx) = fake_capture_pty();
+        let t0 = Instant::now();
+        let mut events = Vec::new();
+        press_key_step("definitely-not-a-key", &mut pty, &mut events, t0);
+        assert!(
+            writer.0.lock().unwrap().is_empty(),
+            "unknown keys must not reach the PTY"
+        );
+        assert!(events.is_empty(), "unknown keys collect no output");
     }
 
     #[test]
@@ -1156,7 +915,14 @@ duration_ms = 200
             elapsed < Duration::from_secs(10),
             "teardown hung: took {elapsed:?}"
         );
-        assert_eq!(rec.cols, 80);
+        let want = crate::export::geometry::grid_for(
+            &score.layout.panes[0],
+            &score.layout,
+            &crate::fonts::load_bytes_for(&score.layout.panes[0], &score.layout)
+                .expect("test score font loads"),
+        );
+        assert_eq!(rec.cols as usize, want.cols, "pty sizes to the pane grid");
+        assert_eq!(rec.rows as usize, want.rows, "pty sizes to the pane grid");
     }
 
     // --- mutant-killing tests: key delay arms, step dispatch, timeline stop,

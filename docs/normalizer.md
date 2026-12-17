@@ -16,8 +16,9 @@ The raw input is replayed through a tiny line editor. Destructive edits are
 applied and discarded, so only the *intended* command survives:
 
 - `Backspace` / `Del` remove the previous character.
-- `Ctrl-U` kills the whole line.
+- `Ctrl-U` kills the whole line (with nothing typed, it is kept as a `ctrl+u` keypress).
 - `Ctrl-C` cancels the line.
+- Every other keyboard shortcut is kept as a `keypress` step (see the key-names table in `demo-toml.md`) so replay sends the same key.
 
 ```
 typed:  g t i ⌫ ⌫ i t   ⏎      →   recorded: "git"

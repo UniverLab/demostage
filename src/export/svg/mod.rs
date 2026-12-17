@@ -19,8 +19,9 @@ pub use writer::write_animated;
 use crate::model::{Pane, PaneKind, Score};
 
 /// Why the animated target refuses this score, or `None` when the animated
-/// path applies (a single fullscreen terminal). Only consulted for staged
-/// scores without `--at`: anything composited has no single cell grid to walk.
+/// path applies (one terminal pane and nothing else — inset or fullscreen).
+/// Only consulted for multi-pane scores without `--at`: anything composited
+/// has no single cell grid to walk.
 pub fn animated_refusal(score: &Score) -> Option<String> {
     if is_single_terminal(score) {
         return None;
@@ -42,17 +43,10 @@ pub fn animated_refusal(score: &Score) -> Option<String> {
     }
 }
 
-/// One fullscreen terminal and nothing else: the animated path's fast lane.
-fn is_single_terminal(score: &Score) -> bool {
-    if score.layout.panes.len() != 1 {
-        return false;
-    }
-    let pane = &score.layout.panes[0];
-    pane.kind == PaneKind::Terminal
-        && pane.x == 0
-        && pane.y == 0
-        && pane.width == score.layout.width
-        && pane.height == score.layout.height
+/// One terminal pane and nothing else: the animated path's fast lane. Inset
+/// panes animate too — the grid is drawn at the pane offset on the canvas.
+pub(crate) fn is_single_terminal(score: &Score) -> bool {
+    score.layout.panes.len() == 1 && score.layout.panes[0].kind == PaneKind::Terminal
 }
 
 /// `PDF` for documents, `image` for pictures, `browser` for live pages.

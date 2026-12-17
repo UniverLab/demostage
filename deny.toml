@@ -26,6 +26,16 @@ ignore = [
     { id = "RUSTSEC-2026-0368", reason = "zip 8.6.0 via headless_chrome 1.0.22 (latest, pins ^8.6.0); fix needs zip >= 9, upstream only" },
     { id = "RUSTSEC-2026-0369", reason = "zip 8.6.0 via headless_chrome 1.0.22 (latest, pins ^8.6.0); fix needs zip >= 9, upstream only" },
     { id = "RUSTSEC-2026-0429", reason = "zip 8.6.0 via headless_chrome 1.0.22 (latest, pins ^8.6.0); fix needs zip >= 9, upstream only" },
+    # zip 8.6.0 via headless_chrome 1.0.22 (latest, pins ^8.6.0): same
+    # upstream-only situation for the RUSTSEC-2026-0545..0548 batch, verified
+    # against headless_chrome 1.0.22 src/browser/fetcher.rs `do_unzip`, which
+    # uses ZipArchive::by_index + mangled_name + io::copy on the Chrome build
+    # downloaded from Google — never ZipArchive::extract, never
+    # ZipStreamReader, never AES-decrypt, and without the legacy-zip feature.
+    { id = "RUSTSEC-2026-0545", reason = "AES HMAC bypass in zip 8.6.0 via headless_chrome 1.0.22 (pins ^8.6.0); demostage never reads AES-encrypted entries with a password, only the plain Chrome build from Google" },
+    { id = "RUSTSEC-2026-0546", reason = "ZipArchive::extract symlink escape in zip 8.6.0 via headless_chrome 1.0.22 (pins ^8.6.0); fetcher.rs uses by_index+mangled_name, not extract, on the Google Chrome build only" },
+    { id = "RUSTSEC-2026-0547", reason = "legacy-zip preallocation DoS in zip 8.6.0; feature not enabled (zip features: aes-crypto,bzip2,deflate,deflate64,lzma,ppmd,time,xz,zstd, no legacy-zip), fix needs zip >= 9, upstream only" },
+    { id = "RUSTSEC-2026-0548", reason = "ZipStreamReader local-header mismatch in zip 8.6.0 via headless_chrome 1.0.22; fetcher.rs uses ZipArchive::by_index, never ZipStreamReader, on the Google Chrome build only" },
 ]
 
 [licenses]

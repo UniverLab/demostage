@@ -6,6 +6,7 @@
 pub mod capture;
 pub mod control;
 pub mod doctor;
+pub mod doctor_wsl;
 pub mod edit;
 pub mod edit_reveal;
 pub mod export;

@@ -110,8 +110,12 @@ background = "#0b0f14"
   y = 0
   width = 960
   height = 1080
-  font_family = "monospace"   # terminal only
-  font_size = 16              # terminal only
+  font_family = "JetBrains Mono"   # terminal only: one of the bundled fonts
+  #   (DejaVu Sans Mono, JetBrains Mono, IBM Plex Mono, Liberation Mono,
+  #   Ubuntu Mono, Sometype Mono); the wizard's display strings work too
+  font_size = 16              # terminal only, must be > 0
+  # font_file = "/path/to/SometypeMono.ttf"  # terminal only: a font file for
+  #   this pane alone (any extension); wins over font_family, ignored by browsers
 
   [[layout.panes]]
   id = "preview"
@@ -127,7 +131,13 @@ background = "#0b0f14"
 ```
 
 `demo record` validates the score before it runs: pane ids are unique, panes fit
-the canvas, and browser panes have a `url`.
+the canvas, browser panes have a `url`, `layout.width` and `layout.height` are
+each larger than zero and even, every pane's `width` and `height` are each
+larger than zero, `font_size` (layout or terminal pane) is larger than zero when
+set, `line_height` is a number above 0, `font_family` (layout or terminal pane)
+names a bundled font when set, every terminal pane fits at least one cell,
+and every `font_file` exists, reads and parses as a font (whatever its
+extension).
 
 `reveal_at`/`hide_at` (browser panes) window a pane in time: the terminal is the
 always-on background and each browser pane overlays it only inside its window —
@@ -151,9 +161,34 @@ Use it for a document that should remain readable at any export speed.
   ignore_speed = true   # pan at the 1x cap even when the demo is exported at 2x
 ```
 
-`line_height` (optional, default `1.2`) is the line spacing as a multiple of the
-font size. `1.0` makes box-drawing characters (`│ ─ ┌ ┘ …`) join into continuous
-lines for TUIs; raise it (e.g. `1.25`) for airier, prose-style spacing.
+`line_height` (optional, default `1.0`) is the line spacing as a multiple of the
+font size. It accepts any number above 0 with no clamping: `1.0` makes
+box-drawing characters (`│ ─ ┌ ┘ …`) join into continuous lines for TUIs, lower
+values (e.g. `0.8`) pack rows tighter, higher values (e.g. `1.25`) give airier,
+prose-style spacing. Even at `1.0`, tails below the baseline (`p`, `y`, `[`, …)
+draw complete: a glyph may use pixels of the neighbouring row rather than being
+cut at its own row's edge. Zero, negative and non-numeric values are rejected
+by validation.
+
+Every export (`gif`, `mp4`, `svg`) is exactly `[layout]` `width` x `height`;
+the canvas outside the panes is filled with `[layout]` `background`. Each
+terminal pane draws at its `x`, `y`, `width`, `height`, and its text grid is
+derived from the pane — never the other way round:
+
+```text
+cols = floor(width / cell_w)
+rows = floor(height / (font_size * line_height))
+```
+
+`cell_w` is the advance width of `M` at `font_size` in the pane's font, kept
+as a float until the floor. Text starts at the pane's top-left corner.
+
+`font_file` (terminal panes only) is the path to a TrueType or OpenType font
+file for that pane alone, whatever its extension. It wins over `font_family`
+for rendering, but a `font_family` that is set must still name a bundled font;
+without it the pane uses its `font_family` (else the layout's, else the default).
+Every export of the pane uses it, and the `svg` target embeds it.
+Browser panes ignore it.
 
 ## `[[timeline]]`
 
@@ -163,7 +198,7 @@ Steps share one timeline, each tagged by `action`:
 |---|---|---|
 | `focus` | `pane` | Make a pane the active input target. |
 | `type` | `text`, `human_salt?` | Type into the focused terminal. |
-| `keypress` | `key` | Press a named key — `enter`, `tab`, `esc`, `up`, `ctrl+c`, … |
+| `keypress` | `key` | Press a named key (see the key-names table below). |
 | `wait` | `duration_ms` | Hold for a fixed time. |
 | `wait_for_stdout` | `match`, `pane?` | Block until a substring appears in the raw output. |
 | `wait_for_quiet` | `quiet_ms`, `max_ms?` | Block until the output has been silent this long. |
@@ -173,24 +208,53 @@ Steps share one timeline, each tagged by `action`:
 | `scroll` | `direction`, `velocity?`, `duration_ms`, `pane?` | Scroll a browser pane. `direction` is `up` or `down` (default `down`); `up` starts at the bottom and pans to the top. `velocity` is `constant` (linear, default) or `ease_in_out` (smooth acceleration/deceleration). When several scroll steps target the same pane, the first wins. |
 | `terminate` | — | End the demo. |
 
+### `keypress` key names
+
+Every name the normalizer can write — and the only names `demo record` accepts:
+
+| Keys | Names |
+|---|---|
+| Submit and edit | `enter` (also `return`), `tab`, `space`, `esc` (also `escape`), `backspace` |
+| Arrows | `up`, `down`, `left`, `right` |
+| Navigation | `home`, `end`, `insert`, `delete`, `pageup`, `pagedown` |
+| Function keys | `f1` … `f12` |
+| Shifted Tab | `shift-tab` |
+| Ctrl plus a letter | `ctrl+a` … `ctrl+z` |
+| Alt plus a character | `alt+a` … `alt+z`, `alt+0` … `alt+9` |
+| A modifier plus an arrow, navigation, function, `enter`, `tab`, `space`, `backspace`, letter or digit key | `shift-`, `alt-`, `ctrl+`, `ctrl+shift-`, `ctrl+alt-`, `ctrl+alt+shift-` or `alt+shift-` in front — e.g. `shift-up`, `ctrl+f5`, `alt+shift-left`, `shift-enter`, `shift-a` |
+| A single character | sends itself |
+
+An unknown name fails `demo record` and validation with the step number and the key name. The runner never substitutes `enter` for a name it does not know.
+
+Every step carries a `# N. summary` comment with its 1-based number and the
+same one-line summary `demo edit` shows, so you can count entries when adding
+a step by hand. Every command that writes a score renumbers them from the
+current order; reading a score ignores them, so old, wrong or missing numbers
+load the same.
+
 ```toml
+# 1. focus → console (reveal)
 [[timeline]]
 action = "focus"
 pane = "console"
 
+# 2. type "cargo build --release"
 [[timeline]]
 action = "type"
 text = "cargo build --release"
 human_salt = true
 
+# 3. keypress enter
 [[timeline]]
 action = "keypress"
 key = "enter"
 
+# 4. wait_for_stdout "Finished"
 [[timeline]]
 action = "wait_for_stdout"
 match = "Finished"
 
+# 5. terminate
 [[timeline]]
 action = "terminate"
 ```

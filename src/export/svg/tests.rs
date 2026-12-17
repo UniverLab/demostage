@@ -8,7 +8,9 @@ use super::animated_refusal;
 use super::blocks::is_block;
 use super::font::{collect_animated_glyphs, embed_for, subset_bytes, EMBED_FAMILY};
 use super::paint::{escape_attr, escape_xml, merge_runs};
-use super::poster::{base64, encode, frame_index, poster_document, write_svg, PosterFrame};
+use super::poster::{
+    base64, encode, frame_index, poster_document, poster_document_offset, write_svg, PosterFrame,
+};
 use super::timing::keyframes_rule;
 use super::writer::write_animated;
 use crate::export::raster::{TextCell, TextFrame};
@@ -58,6 +60,8 @@ fn animated_doc(frames: &[TextFrame], w: usize, h: usize, fps: u32) -> String {
         fps,
         w,
         h,
+        ox: 0,
+        oy: 0,
         geom: Geom {
             cw: first.cell_w,
             ch: first.cell_h,
@@ -724,7 +728,7 @@ fn a_small_replay_exports_a_deterministic_animated_document() {
     let fam = "'ds-term', 'DejaVu Sans Mono', monospace";
     let expected = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" \
-         width=\"100\" height=\"38\" viewBox=\"0 0 100 38\">\n\
+         width=\"100\" height=\"40\" viewBox=\"0 0 100 40\">\n\
          <style>\n{face}\n\
          @keyframes k0{{0%{{opacity:0}}50%{{opacity:1}}100%{{opacity:0}}}}\n\
          #final{{display:none}}\n\
@@ -732,27 +736,27 @@ fn a_small_replay_exports_a_deterministic_animated_document() {
          </style>\n\
          <defs>\n\
          <g id=\"r0\">\n\
-         <text x=\"0\" y=\"33\" font-family=\"{fam}\" font-size=\"16\" fill=\"#c8c8c8\" \
-         textLength=\"20\" lengthAdjust=\"spacingAndGlyphs\" \
+         <text x=\"0\" y=\"29\" font-family=\"{fam}\" font-size=\"16\" fill=\"#c8c8c8\" \
+         textLength=\"18\" lengthAdjust=\"spacingAndGlyphs\" \
          xml:space=\"preserve\">cd</text>\n\
          </g>\n\
          </defs>\n\
-         <rect x=\"0\" y=\"0\" width=\"100\" height=\"38\" rx=\"8\" fill=\"#0b0f14\"/>\n\
+         <rect x=\"0\" y=\"0\" width=\"100\" height=\"40\" rx=\"8\" fill=\"#0b0f14\"/>\n\
          <g id=\"anim\">\n<g id=\"pb\">\n</g>\n<g id=\"states\">\n\
          <use href=\"#r0\" xlink:href=\"#r0\" \
          style=\"animation:k0 0.6s steps(1,end) infinite;opacity:0\"/>\n\
          </g>\n<g id=\"pt\">\n\
-         <text x=\"0\" y=\"14\" font-family=\"{fam}\" font-size=\"16\" fill=\"#c8c8c8\" \
-         textLength=\"20\" lengthAdjust=\"spacingAndGlyphs\" \
+         <text x=\"0\" y=\"13\" font-family=\"{fam}\" font-size=\"16\" fill=\"#c8c8c8\" \
+         textLength=\"18\" lengthAdjust=\"spacingAndGlyphs\" \
          xml:space=\"preserve\">ab</text>\n\
          </g>\n</g>\n\
          <g id=\"final\">\n\
-         <rect x=\"0\" y=\"0\" width=\"100\" height=\"38\" rx=\"8\" fill=\"#0b0f14\"/>\n\
-         <text x=\"0\" y=\"14\" font-family=\"{fam}\" font-size=\"16\" fill=\"#c8c8c8\" \
-         textLength=\"20\" lengthAdjust=\"spacingAndGlyphs\" \
+         <rect x=\"0\" y=\"0\" width=\"100\" height=\"40\" rx=\"8\" fill=\"#0b0f14\"/>\n\
+         <text x=\"0\" y=\"13\" font-family=\"{fam}\" font-size=\"16\" fill=\"#c8c8c8\" \
+         textLength=\"18\" lengthAdjust=\"spacingAndGlyphs\" \
          xml:space=\"preserve\">ab</text>\n\
-         <text x=\"0\" y=\"33\" font-family=\"{fam}\" font-size=\"16\" fill=\"#c8c8c8\" \
-         textLength=\"20\" lengthAdjust=\"spacingAndGlyphs\" \
+         <text x=\"0\" y=\"29\" font-family=\"{fam}\" font-size=\"16\" fill=\"#c8c8c8\" \
+         textLength=\"18\" lengthAdjust=\"spacingAndGlyphs\" \
          xml:space=\"preserve\">cd</text>\n\
          </g>\n\
          </svg>\n",
@@ -781,13 +785,13 @@ fn a_small_replay_exports_a_byte_stable_poster() {
     let fam = "'ds-term', 'DejaVu Sans Mono', monospace";
     let expected = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" \
-         width=\"100\" height=\"38\" viewBox=\"0 0 100 38\">\n\
+         width=\"100\" height=\"40\" viewBox=\"0 0 100 40\">\n\
          <style>\n{face}\n</style>\n\
-         <rect x=\"0\" y=\"0\" width=\"100\" height=\"38\" rx=\"8\" fill=\"#0b0f14\"/>\n\
-         <text x=\"0\" y=\"14\" font-family=\"{fam}\" font-size=\"16\" fill=\"#c8c8c8\" \
-         textLength=\"20\" lengthAdjust=\"spacing\" xml:space=\"preserve\">ab</text>\n\
-         <text x=\"0\" y=\"33\" font-family=\"{fam}\" font-size=\"16\" fill=\"#c8c8c8\" \
-         textLength=\"20\" lengthAdjust=\"spacing\" xml:space=\"preserve\">cd</text>\n\
+         <rect x=\"0\" y=\"0\" width=\"100\" height=\"40\" rx=\"8\" fill=\"#0b0f14\"/>\n\
+         <text x=\"0\" y=\"13\" font-family=\"{fam}\" font-size=\"16\" fill=\"#c8c8c8\" \
+         textLength=\"18\" lengthAdjust=\"spacing\" xml:space=\"preserve\">ab</text>\n\
+         <text x=\"0\" y=\"29\" font-family=\"{fam}\" font-size=\"16\" fill=\"#c8c8c8\" \
+         textLength=\"18\" lengthAdjust=\"spacing\" xml:space=\"preserve\">cd</text>\n\
          </svg>\n",
     );
     assert_eq!(doc, expected, "deterministic snapshot drifted");
@@ -838,10 +842,99 @@ height = 100
     assert!(!msg.contains('5'), "later time must not win: {msg}");
 }
 
-/// A single terminal that is offset or resized is not fullscreen: each
-/// `is_single_terminal` conjunct refuses on its own (`&&`, not `||`).
+/// An inset poster draws the grid at the pane offset on the full canvas.
 #[test]
-fn offset_or_resized_terminal_still_refuses() {
+fn inset_poster_draws_the_grid_at_the_pane_offset() {
+    let tf = frame(
+        2,
+        1,
+        vec![cell('a', [200, 200, 200]), cell('b', [200, 200, 200])],
+    );
+    let doc = poster_document_offset(
+        &tf,
+        1080,
+        1080,
+        140,
+        90,
+        crate::fonts::bytes("IBM Plex Mono"),
+        "IBM Plex Mono",
+    )
+    .unwrap();
+    assert!(
+        doc.contains("width=\"1080\" height=\"1080\""),
+        "canvas dims"
+    );
+    assert!(
+        doc.contains("<g transform=\"translate(140 90)\">"),
+        "grid offset:\n{doc}"
+    );
+}
+
+/// A fullscreen poster emits no translate wrapper (byte-stable output).
+#[test]
+fn fullscreen_poster_has_no_translate_wrapper() {
+    let tf = frame(
+        2,
+        1,
+        vec![cell('a', [200, 200, 200]), cell('b', [200, 200, 200])],
+    );
+    let doc = poster_document(&tf, 20, 20).unwrap();
+    assert!(!doc.contains("translate"), "no wrapper:\n{doc}");
+}
+
+/// An inset animated document draws its layers at the pane offset.
+#[test]
+fn inset_animation_draws_layers_at_the_pane_offset() {
+    let frames = vec![
+        frame(
+            2,
+            1,
+            vec![cell('a', [200, 200, 200]), cell('b', [200, 200, 200])],
+        ),
+        frame(
+            2,
+            1,
+            vec![cell('a', [200, 200, 200]), cell('c', [200, 200, 200])],
+        ),
+    ];
+    let (font_family, font_face) = animated_face(&frames);
+    let scenes: Vec<Scene> = frames.iter().map(scene_of).collect();
+    let (unique, holds) = fold_scenes(scenes);
+    let first = &frames[0];
+    let input = DocInput {
+        unique: &unique,
+        holds: &holds,
+        n_frames: frames.len(),
+        fps: 15,
+        w: 1080,
+        h: 1080,
+        ox: 140,
+        oy: 90,
+        geom: Geom {
+            cw: first.cell_w,
+            ch: first.cell_h,
+            px: first.px,
+        },
+        default_bg: first.default_bg,
+        final_tf: &frames[frames.len() - 1],
+        font_family,
+        font_face,
+    };
+    let doc = render_document(&input);
+    assert!(
+        doc.contains("width=\"1080\" height=\"1080\""),
+        "canvas dims"
+    );
+    assert!(
+        doc.contains("<g transform=\"translate(140 90)\">"),
+        "layer offset:\n{doc}"
+    );
+}
+
+/// A single terminal that is offset or resized still takes the animated path:
+/// the grid draws at the pane offset on the canvas instead of refusing.
+#[test]
+fn offset_or_resized_terminal_no_longer_refuses() {
     for (label, pane_toml) in [
         ("x offset", "x = 50\ny = 0\nwidth = 100\nheight = 100"),
         ("y offset", "x = 0\ny = 10\nwidth = 100\nheight = 100"),
@@ -853,8 +946,8 @@ fn offset_or_resized_terminal_still_refuses() {
 [demo]
 name = "t"
 [layout]
-width = 100
-height = 100
+width = 200
+height = 200
   [[layout.panes]]
   id = "c"
   type = "terminal"
@@ -862,9 +955,10 @@ height = 100
 "#,
         ))
         .unwrap();
-        assert!(
-            animated_refusal(&score).is_some(),
-            "{label}: a non-fullscreen terminal must refuse"
+        assert_eq!(
+            animated_refusal(&score),
+            None,
+            "{label}: an inset terminal must animate, not refuse"
         );
     }
 }
@@ -1198,14 +1292,14 @@ fn a_constant_replay_writes_the_static_document() {
         .unwrap()
         .1;
     let fam = "'ds-term', 'DejaVu Sans Mono', monospace";
-    let template = r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="100" height="38" viewBox="0 0 100 38">
+    let template = r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="100" height="40" viewBox="0 0 100 40">
 <style>
 {FACE}
 #final{display:none}
 @media (prefers-reduced-motion: reduce){#anim{display:none}#final{display:inline}}
 </style>
-<rect x="0" y="0" width="100" height="38" rx="8" fill="#0b0f14"/>
-<text x="0" y="14" font-family="{FAM}" font-size="16" fill="#c8c8c8" textLength="20" lengthAdjust="spacingAndGlyphs" xml:space="preserve">ab</text>
+<rect x="0" y="0" width="100" height="40" rx="8" fill="#0b0f14"/>
+<text x="0" y="13" font-family="{FAM}" font-size="16" fill="#c8c8c8" textLength="18" lengthAdjust="spacingAndGlyphs" xml:space="preserve">ab</text>
 </svg>
 "##;
     let expected = template.replace("{FACE}", &face).replace("{FAM}", fam);

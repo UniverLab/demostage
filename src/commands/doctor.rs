@@ -5,10 +5,11 @@
 //! The core pipeline (`capture` → `record` → `export gif`) needs none of this —
 //! it's pure Rust. Chromium is only for browser panes, ffmpeg only for `mp4`.
 
-use std::io::{IsTerminal, Write};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use super::doctor_wsl::handle_wsl_browser_routing;
 use crate::cli::DoctorArgs;
 use crate::error::{Error, Result};
 use crate::export::provision;
@@ -34,7 +35,7 @@ pub fn run(args: DoctorArgs) -> Result<()> {
 
     let chromium = check_chromium(&plat);
     let ffmpeg = check_ffmpeg(&plat);
-    let display = check_display(&plat);
+    let display = check_display(&plat, &DisplayEnv::from_env());
 
     for c in [&chromium, &ffmpeg, &display] {
         let (mark, _) = match c.level {
@@ -200,12 +201,36 @@ fn check_ffmpeg(plat: &Platform) -> Check {
     }
 }
 
+/// The display environment a headed browser needs. Injected so tests can build
+/// it literally instead of mutating the process environment.
+struct DisplayEnv {
+    display: Option<OsString>,
+    wayland: Option<OsString>,
+}
+
+impl DisplayEnv {
+    fn from_env() -> Self {
+        Self {
+            display: std::env::var_os("DISPLAY"),
+            wayland: std::env::var_os("WAYLAND_DISPLAY"),
+        }
+    }
+
+    #[cfg(test)]
+    fn new(display: Option<&str>, wayland: Option<&str>) -> Self {
+        Self {
+            display: display.map(OsString::from),
+            wayland: wayland.map(OsString::from),
+        }
+    }
+}
+
 /// `demo open --view` (headed browser) needs a graphical display; everything else
 /// is headless. Informational — not a failure.
-fn check_display(plat: &Platform) -> Check {
+fn check_display(plat: &Platform, env: &DisplayEnv) -> Check {
     let has_display = matches!(plat.os, Os::Mac)
-        || std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty())
-        || std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+        || env.display.as_ref().is_some_and(|v| !v.is_empty())
+        || env.wayland.as_ref().is_some_and(|v| !v.is_empty());
     if has_display {
         Check {
             name: "display",
@@ -285,344 +310,13 @@ fn on_path(name: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// WSL browser routing: after installing Chrome on WSL, the desktop defaults
-/// get hijacked. Report the measured state and offer to route human-facing
-/// links to the Windows browser instead.
-fn handle_wsl_browser_routing() -> Result<()> {
-    let env = WslBrowserEnv::from_home_or_temp();
-    let state = WslBrowserState::detect();
-    wsl_browser_routing_inner(
-        &env,
-        &state,
-        std::io::stdin().is_terminal(),
-        ask_route_prompt,
-        register_desktop_default,
-    )
-}
-
-/// Register a .desktop entry as the default for http/https/html schemes.
-/// Injectable so tests can record calls without mutating the real desktop.
-fn register_desktop_default(desktop_name: &str) -> Result<bool> {
-    let mime_script = format!(
-        "xdg-mime default {desktop_name} x-scheme-handler/http \
-         x-scheme-handler/https text/html"
-    );
-    let (_, mime_ok) = run_silent(&mime_script)?;
-    let settings_script = format!("xdg-settings set default-web-browser {desktop_name}");
-    let (_, settings_ok) = run_silent(&settings_script)?;
-    Ok(mime_ok && settings_ok)
-}
-
-/// The measured state of desktop browser defaults on WSL.
-struct WslBrowserState {
-    default_web_browser: String,
-    scheme_handler_https: String,
-}
-
-impl WslBrowserState {
-    fn detect() -> Self {
-        let default_web_browser = run_silent("xdg-settings get default-web-browser")
-            .map(|(s, _)| s)
-            .unwrap_or_else(|_| "(unknown)".to_string());
-        let scheme_handler_https = run_silent("xdg-mime query default x-scheme-handler/https")
-            .map(|(s, _)| s)
-            .unwrap_or_else(|_| "(unknown)".to_string());
-        Self {
-            default_web_browser,
-            scheme_handler_https,
-        }
-    }
-
-    fn points_at_chrome(&self) -> bool {
-        let d = &self.default_web_browser;
-        let s = &self.scheme_handler_https;
-        d.contains("google-chrome") || s.contains("google-chrome")
-    }
-}
-
-/// Paths and directories used by the WSL browser routing. Separated so tests
-/// can point at a tempdir without touching the real home.
-struct WslBrowserEnv {
-    home: PathBuf,
-    xdg_data_home: PathBuf,
-    shell_profile: PathBuf,
-}
-
-impl WslBrowserEnv {
-    fn from_home_or_temp() -> Self {
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/tmp"));
-        let xdg_data_home = std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".local/share"));
-        let shell_profile = home.join(".bashrc");
-        Self {
-            home,
-            xdg_data_home,
-            shell_profile,
-        }
-    }
-
-    fn launcher_path(&self) -> PathBuf {
-        self.home.join(".local/bin/wsl-open-browser")
-    }
-
-    fn desktop_path(&self) -> PathBuf {
-        self.xdg_data_home
-            .join("applications/wsl-open-browser.desktop")
-    }
-}
-
-/// Inner routing logic, parameterised by detected browser state, TTY-ness, a
-/// prompt closure, and a registration closure so tests can exercise both paths
-/// without a real terminal or touching the developer's real desktop config.
-fn wsl_browser_routing_inner(
-    env: &WslBrowserEnv,
-    state: &WslBrowserState,
-    is_tty: bool,
-    prompt: impl FnOnce() -> bool,
-    register_default: impl FnOnce(&str) -> Result<bool>,
-) -> Result<()> {
-    println!("\n→ WSL browser routing:");
-    println!(
-        "    xdg-settings get default-web-browser = {}",
-        state.default_web_browser.trim()
-    );
-    println!(
-        "    xdg-mime query default x-scheme-handler/https = {}",
-        state.scheme_handler_https.trim()
-    );
-
-    if !state.points_at_chrome() {
-        println!("    (default does not point at the installed Chrome — no routing needed)");
-        return Ok(());
-    }
-
-    println!(
-        "\n    The installed Chrome just registered itself as the default for http/https.\n\
-         That means `gh auth login`, `xdg-open`, and anything reading the desktop\n\
-         database will open links in a browser that has no profile and no mouse\n\
-         under WSL. An OAuth flow that opens there is a dead end."
-    );
-
-    let do_route = if !is_tty {
-        println!(
-            "\n    (non-interactive: not prompting — run `demo doctor --route-browser` to fix)"
-        );
-        print_routing_commands(env);
-        return Ok(());
-    } else {
-        prompt()
-    };
-
-    if do_route {
-        apply_wsl_browser_routing(env, state, register_default)?;
-    } else {
-        println!("\n    Left desktop defaults unchanged. To route later:");
-        print_routing_commands(env);
-    }
-
-    Ok(())
-}
-
-/// Ask the user whether to route human-facing links to the Windows browser.
-/// Default is yes.
-fn ask_route_prompt() -> bool {
-    inquire::Confirm::new("Route human-facing links (http/https) to the Windows browser?")
-        .with_default(true)
-        .prompt()
-        .unwrap_or_default()
-}
-
-/// Write the launcher, .desktop entry, and BROWSER export. Idempotent.
-fn apply_wsl_browser_routing(
-    env: &WslBrowserEnv,
-    state: &WslBrowserState,
-    register_default: impl FnOnce(&str) -> Result<bool>,
-) -> Result<()> {
-    let launcher = env.launcher_path();
-    let desktop = env.desktop_path();
-    let profile = &env.shell_profile;
-
-    // Write launcher script.
-    if let Some(parent) = launcher.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| Error::Export(format!("creating {}: {e}", parent.display())))?;
-    }
-    std::fs::write(&launcher, launcher_script())
-        .map_err(|e| Error::Export(format!("writing {}: {e}", launcher.display())))?;
-    make_executable(&launcher)?;
-
-    // Write .desktop entry with absolute Exec path.
-    if let Some(parent) = desktop.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| Error::Export(format!("creating {}: {e}", parent.display())))?;
-    }
-    std::fs::write(&desktop, desktop_entry(&launcher))
-        .map_err(|e| Error::Export(format!("writing {}: {e}", desktop.display())))?;
-
-    // Register as default for http/https/html (injectable for tests).
-    let desktop_name = "wsl-open-browser.desktop";
-    let all_ok = register_default(desktop_name)?;
-
-    // Add BROWSER export to shell profile (idempotent).
-    let browser_line = format!("export BROWSER={}", launcher.display());
-    append_line_idempotent(profile, &browser_line)?;
-
-    println!("\n    Wrote:");
-    println!("      {}", launcher.display());
-    println!("      {}", desktop.display());
-    println!("      {} (appended: {})", profile.display(), browser_line);
-    if !all_ok {
-        println!(
-            "\n    Warning: xdg-mime/xdg-settings registration failed \
-             (xdg-utils may not be installed). The .desktop file is written \
-             but may not be the default handler."
-        );
-    }
-    println!("\n    To undo:");
-    print_undo_commands(env, state);
-
-    Ok(())
-}
-
-/// The launcher script content. Uses PowerShell's Start-Process to pass the URL
-/// as a single argument (cmd.exe /c start splits on &).
-fn launcher_script() -> String {
-    r#"#!/bin/sh
-# Route a URL to the Windows-side default browser via PowerShell.
-# Uses Start-Process so the URL is passed as a single argument — cmd.exe /c start
-# splits on & and breaks OAuth callbacks.
-exec powershell.exe -NoProfile -Command "Start-Process \"$1\""
-"#
-    .to_string()
-}
-
-/// The .desktop entry content. Uses the absolute launcher path in Exec so the
-/// desktop-handler path works even if ~/.local/bin is not on $PATH.
-fn desktop_entry(launcher_path: &Path) -> String {
-    format!(
-        r#"[Desktop Entry]
-Version=1.0
-Type=Application
-Name=WSL Open Browser
-Comment=Open URLs in the Windows-side default browser
-Exec={} %u
-Terminal=false
-Categories=Network;WebBrowser;
-MimeType=x-scheme-handler/http;x-scheme-handler/https;text/html;
-"#,
-        launcher_path.display()
-    )
-}
-
-/// Make a file executable (chmod +x).
-///
-/// Unix only: the whole browser-routing feature is (it detects WSL by reading
-/// `/proc/version` and registers a `.desktop` handler), but this helper was the
-/// one piece that failed to *compile* elsewhere — `std::os::unix` does not exist
-/// on Windows, and the release build only found out on the Windows runner, after
-/// the tag had already been cut.
-#[cfg(unix)]
-fn make_executable(path: &Path) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    let mut perms = std::fs::metadata(path)
-        .map_err(|e| Error::Export(format!("metadata {}: {e}", path.display())))?
-        .permissions();
-    let mode = perms.mode() | 0o111;
-    perms.set_mode(mode);
-    std::fs::set_permissions(path, perms)
-        .map_err(|e| Error::Export(format!("chmod {}: {e}", path.display())))?;
-    Ok(())
-}
-
-/// On Windows there is no execute bit to set, so this is a no-op that keeps the
-/// callers compiling. The feature itself never runs there — `is_wsl()` is false.
-#[cfg(not(unix))]
-fn make_executable(_path: &Path) -> Result<()> {
-    Ok(())
-}
-
-/// Append a line to a file if it is not already present. Idempotent.
-fn append_line_idempotent(path: &Path, line: &str) -> Result<()> {
-    let existing = std::fs::read_to_string(path).unwrap_or_default();
-    if existing.lines().any(|l| l.trim() == line.trim()) {
-        return Ok(());
-    }
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .map_err(|e| Error::Export(format!("opening {}: {e}", path.display())))?;
-    writeln!(f, "{}", line)
-        .map_err(|e| Error::Export(format!("writing {}: {e}", path.display())))?;
-    Ok(())
-}
-
-/// Print the commands to route browser links to Windows.
-fn print_routing_commands(env: &WslBrowserEnv) {
-    println!("\n    To route manually:");
-    println!(
-        "      mkdir -p {}",
-        env.launcher_path().parent().unwrap().display()
-    );
-    println!("      cat > {} <<'EOF'", env.launcher_path().display());
-    println!("{}", launcher_script());
-    println!("EOF");
-    println!("      chmod +x {}", env.launcher_path().display());
-    println!(
-        "      mkdir -p {}",
-        env.desktop_path().parent().unwrap().display()
-    );
-    println!("      cat > {} <<'EOF'", env.desktop_path().display());
-    println!("{}", desktop_entry(&env.launcher_path()));
-    println!("EOF");
-    println!(
-        "      xdg-mime default wsl-open-browser.desktop x-scheme-handler/http \
-         x-scheme-handler/https text/html"
-    );
-    println!("      xdg-settings set default-web-browser wsl-open-browser.desktop");
-    println!(
-        "      echo 'export BROWSER={}' >> {}",
-        env.launcher_path().display(),
-        env.shell_profile.display()
-    );
-}
-
-/// Print the commands to undo the routing. Uses the measured default browser
-/// from state rather than a hard-coded name, so the undo restores what was
-/// there before (e.g. google-chrome-stable.desktop).
-fn print_undo_commands(env: &WslBrowserEnv, state: &WslBrowserState) {
-    let previous = state.default_web_browser.trim();
-    println!("      rm {}", env.launcher_path().display());
-    println!("      rm {}", env.desktop_path().display());
-    println!(
-        "      xdg-mime default {previous} x-scheme-handler/http \
-         x-scheme-handler/https text/html"
-    );
-    println!("      xdg-settings set default-web-browser {previous}");
-    println!(
-        "      sed -i '\\|export BROWSER={}|d' {}",
-        env.launcher_path().display(),
-        env.shell_profile.display()
-    );
-}
-
-/// Run a command and capture its stdout (trimmed) plus whether it exited successfully.
-fn run_silent(script: &str) -> Result<(String, bool)> {
-    let output = Command::new("bash")
-        .arg("-c")
-        .arg(script)
-        .output()
-        .map_err(|e| Error::Export(format!("running `{script}`: {e}")))?;
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    Ok((stdout, output.status.success()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::doctor_wsl::{
+        append_line_idempotent, launcher_script, make_executable, wsl_browser_routing_inner,
+        WslBrowserEnv, WslBrowserState,
+    };
 
     #[test]
     fn is_snap_detects_snap_path() {
@@ -754,20 +448,8 @@ mod tests {
             wsl: false,
             apt: false,
         };
-        let original = std::env::var_os("DISPLAY");
-        let original_w = std::env::var_os("WAYLAND_DISPLAY");
-        std::env::set_var("DISPLAY", ":0");
-        std::env::remove_var("WAYLAND_DISPLAY");
-        let check = check_display(&plat);
+        let check = check_display(&plat, &DisplayEnv::new(Some(":0"), None));
         assert!(matches!(check.level, Level::Ok));
-        if let Some(v) = original {
-            std::env::set_var("DISPLAY", v)
-        } else {
-            std::env::remove_var("DISPLAY")
-        }
-        if let Some(v) = original_w {
-            std::env::set_var("WAYLAND_DISPLAY", v)
-        }
     }
 
     #[test]
@@ -777,18 +459,30 @@ mod tests {
             wsl: false,
             apt: false,
         };
-        let original = std::env::var_os("DISPLAY");
-        let original_w = std::env::var_os("WAYLAND_DISPLAY");
-        std::env::remove_var("DISPLAY");
-        std::env::remove_var("WAYLAND_DISPLAY");
-        let check = check_display(&plat);
+        let check = check_display(&plat, &DisplayEnv::new(None, None));
         assert!(matches!(check.level, Level::Warn));
-        if let Some(v) = original {
-            std::env::set_var("DISPLAY", v)
-        }
-        if let Some(v) = original_w {
-            std::env::set_var("WAYLAND_DISPLAY", v)
-        }
+    }
+
+    #[test]
+    fn check_display_ok_when_wayland_only() {
+        let plat = Platform {
+            os: Os::Linux,
+            wsl: false,
+            apt: false,
+        };
+        let check = check_display(&plat, &DisplayEnv::new(None, Some("wayland-0")));
+        assert!(matches!(check.level, Level::Ok));
+    }
+
+    #[test]
+    fn check_display_warn_when_values_empty() {
+        let plat = Platform {
+            os: Os::Linux,
+            wsl: false,
+            apt: false,
+        };
+        let check = check_display(&plat, &DisplayEnv::new(Some(""), Some("")));
+        assert!(matches!(check.level, Level::Warn));
     }
 
     #[test]

@@ -95,6 +95,9 @@ pub(crate) struct DocInput<'a> {
     pub(crate) fps: u32,
     pub(crate) w: usize,
     pub(crate) h: usize,
+    /// Pane origin on the canvas: the grid draws at this offset.
+    pub(crate) ox: usize,
+    pub(crate) oy: usize,
     pub(crate) geom: Geom,
     pub(crate) default_bg: [u8; 3],
     pub(crate) final_tf: &'a TextFrame,
@@ -636,6 +639,16 @@ pub(crate) fn scene_hold_windows(holds: &[Hold], sid: usize) -> Vec<(usize, usiz
     out
 }
 
+/// Wrap pane-relative markup in a translate group so an inset terminal draws
+/// at its canvas offset. A fullscreen pane emits no wrapper, keeping the
+/// document byte-identical to the un-offset form.
+pub(crate) fn offset_group(ox: usize, oy: usize, inner: &str) -> String {
+    if ox == 0 && oy == 0 {
+        return inner.to_string();
+    }
+    format!("<g transform=\"translate({ox} {oy})\">\n{inner}</g>\n")
+}
+
 /// The `<svg>` header plus the `<style>` (keyframes, then the reduced-motion
 /// rule showing the final state statically).
 fn doc_header(w: usize, h: usize) -> String {
@@ -677,10 +690,10 @@ fn style_block(face: &str, rules: &[String]) -> String {
 fn final_group(input: &DocInput) -> String {
     let mut out = String::from("<g id=\"final\">\n");
     out.push_str(&canvas_rect(input.w, input.h, input.default_bg));
-    out.push_str(&residual_markup(
-        &scene_of(input.final_tf),
-        &input.geom,
-        &input.font_family,
+    out.push_str(&offset_group(
+        input.ox,
+        input.oy,
+        &residual_markup(&scene_of(input.final_tf), &input.geom, &input.font_family),
     ));
     out.push_str("</g>\n");
     out
@@ -693,10 +706,10 @@ fn static_document(input: &DocInput) -> String {
     let mut out = doc_header(input.w, input.h);
     out.push_str(&style_block(&input.font_face, &[]));
     out.push_str(&canvas_rect(input.w, input.h, input.default_bg));
-    out.push_str(&residual_markup(
-        &scene_of(input.final_tf),
-        &input.geom,
-        &input.font_family,
+    out.push_str(&offset_group(
+        input.ox,
+        input.oy,
+        &residual_markup(&scene_of(input.final_tf), &input.geom, &input.font_family),
     ));
     out.push_str("</svg>\n");
     out
@@ -722,11 +735,11 @@ pub(crate) fn render_document(input: &DocInput) -> String {
     out.push_str("</defs>\n");
     out.push_str(&canvas_rect(input.w, input.h, input.default_bg));
     out.push_str("<g id=\"anim\">\n<g id=\"pb\">\n");
-    out.push_str(&bg_layer);
+    out.push_str(&offset_group(input.ox, input.oy, &bg_layer));
     out.push_str("</g>\n<g id=\"states\">\n");
-    out.push_str(&states.body);
+    out.push_str(&offset_group(input.ox, input.oy, &states.body));
     out.push_str("</g>\n<g id=\"pt\">\n");
-    out.push_str(&fg_layer);
+    out.push_str(&offset_group(input.ox, input.oy, &fg_layer));
     out.push_str("</g>\n</g>\n");
     // Last in document order so the static frame covers the whole canvas.
     out.push_str(&final_group(input));

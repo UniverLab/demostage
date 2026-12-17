@@ -94,6 +94,17 @@ pub fn embed_for(chars: &BTreeSet<char>, font_name: &str) -> Result<(String, Str
     Ok((text_family(font_name), font_face_css(&subset)))
 }
 
+/// The `(family, face_rule)` pair for `chars` in `font_bytes`, naming the
+/// score's font as the fallback. The raster path draws with the same bytes.
+pub fn embed_for_bytes(
+    chars: &BTreeSet<char>,
+    font_bytes: &[u8],
+    display_name: &str,
+) -> Result<(String, String)> {
+    let subset = subset_to_chars(font_bytes, chars)?;
+    Ok((text_family(display_name), font_face_css(&subset)))
+}
+
 /// The subset bytes behind a face rule's `data:` URI. Test seam: decoding
 /// has no production use, so it lives behind `cfg(test)`.
 #[cfg(test)]
@@ -188,6 +199,23 @@ mod tests {
         for mapped in font.chars().keys() {
             assert!(chars.contains(mapped), "extra glyph {mapped:?} in subset");
         }
+    }
+
+    #[test]
+    fn sometype_mono_embeds_as_data_uri_subset() {
+        let chars: BTreeSet<char> = ['a', ' '].into();
+        assert_ne!(
+            bytes_for("Sometype Mono"),
+            bytes_for("DejaVu Sans Mono"),
+            "Sometype Mono must be its own bundled bytes"
+        );
+        let (family, face) = embed_for(&chars, "Sometype Mono").unwrap();
+        assert!(family.contains("Sometype Mono"), "fallback stack: {family}");
+        assert!(face.contains("@font-face"), "face rule: {face}");
+        assert!(face.contains("data:font/ttf;base64,"), "TTF URI: {face}");
+        let font = fontdue::Font::from_bytes(subset_bytes(&face), fontdue::FontSettings::default())
+            .unwrap();
+        assert!(font.has_glyph('a'));
     }
 
     #[test]

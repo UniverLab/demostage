@@ -1,0 +1,31 @@
+{
+  "upload_type": "software",
+  "title": "DemoStage",
+  "description": "<p><strong>DemoStage</strong> is a command-line tool that records terminal demos as code: it captures a live session, turns it into an editable score, replays it in a real terminal and exports it to GIF, MP4 or SVG.</p><p>Dual-licensed MIT OR Apache-2.0.</p>",
+  "creators": [
+    {
+      "name": "Martinez Bolivar, Jheison",
+      "affiliation": "UniverLab",
+      "orcid": "0009-0007-3668-102X"
+    }
+  ],
+  "license": "apache-2.0",
+  "access_right": "open",
+  "keywords": [
+    "terminal",
+    "demo",
+    "screen recording",
+    "GIF",
+    "developer tools",
+    "CLI",
+    "Rust"
+  ],
+  "related_identifiers": [
+    {
+      "identifier": "https://univerlab.org/demostage/",
+      "relation": "isDocumentedBy",
+      "scheme": "url"
+    }
+  ],
+  "language": "eng"
+}

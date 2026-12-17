@@ -34,7 +34,7 @@ Project home: [univerlab.org/demostage](https://univerlab.org/demostage/)
 - **🔒 Clean prompt** — Capture forces a realistic generic prompt (`user@demo:~$`), so demos never leak your real `user@host`.
 - **🏝️ Isolated sandbox** — Commands execute in a temporary directory by default, keeping your workspace clean. Use `--here` to opt out.
 - **🎬 Multi-scene** — Composite browser scenes (repo pages, PDFs, localhost) beside the terminal.
-- **🔤 Font selection** — Choose from 5 bundled monospace fonts during capture (DejaVu Sans Mono default, IBM Plex Mono, JetBrains Mono, Liberation Mono, Ubuntu Mono).
+- **🔤 Font selection** — Choose from 6 bundled monospace fonts during capture (DejaVu Sans Mono default, IBM Plex Mono, JetBrains Mono, Liberation Mono, Ubuntu Mono, Sometype Mono).
 - **🖼️ Canvas & frame rate** — Pick the canvas at capture by **aspect ratio** (`16:9`, `9:16`, `4:3`, `1:1`) × **quality** (FullHD 1080p or HD 720p), plus a **frame rate** of 15/24/30 fps (`--aspect`, `--quality`, `--fps`, or the wizard). A custom `WxH` or `auto` is still available via `--resolution`.
 - **⚡ Live control commands** — Run `demo stop` to finish, `demo focus <source>` to switch the view (one or two sources, split or stacked), or `demo open <url>` to reveal an ad-hoc browser page mid-session — from the captured shell or another terminal.
 - **✂️ Bulk timeline editing** — `demo edit` marks several steps at once (space) and applies one action to all: delete, convert waits, find & replace.

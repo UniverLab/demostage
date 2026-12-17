@@ -7,7 +7,7 @@
 use std::path::Path;
 
 use super::animated::{fold_scenes, render_document, scene_of, DocInput, Geom, Scene};
-use super::font::{collect_animated_glyphs, embed_for};
+use super::font::{collect_animated_glyphs, embed_for_bytes};
 use crate::error::{Error, Result};
 use crate::export::raster::{FrameSource, TextFrame};
 use crate::export::run::Recording;
@@ -69,9 +69,12 @@ fn walk_scenes(source: &mut FrameSource<'_>) -> (Vec<Scene>, FrameDefaults) {
 }
 
 /// Walk the replay, fold it into scenes + holds, and write the animated SVG.
+/// The document is exactly the layout canvas; the terminal grid draws at the
+/// pane offset (a no-op wrapper for a fullscreen pane).
 pub fn write_animated(path: &Path, rec: &Recording, score: &Score) -> Result<()> {
     let mut source = FrameSource::new(rec, score)?;
-    let (w, h) = source.dims();
+    let (w, h) = (score.layout.width as usize, score.layout.height as usize);
+    let (ox, oy) = source.origin();
     let fps = score.layout.fps.max(1);
     let (scenes, defaults) = walk_scenes(&mut source);
     if scenes.is_empty() {
@@ -79,8 +82,11 @@ pub fn write_animated(path: &Path, rec: &Recording, score: &Score) -> Result<()>
     }
     let final_tf = source.text_frame();
     let (unique, holds) = fold_scenes(scenes);
-    let (font_family, font_face) =
-        embed_for(&collect_animated_glyphs(&unique), &final_tf.font_family)?;
+    let (font_family, font_face) = embed_for_bytes(
+        &collect_animated_glyphs(&unique),
+        source.font_bytes(),
+        source.font_display(),
+    )?;
     let input = DocInput {
         unique: &unique,
         holds: &holds,
@@ -91,6 +97,8 @@ pub fn write_animated(path: &Path, rec: &Recording, score: &Score) -> Result<()>
         fps,
         w,
         h,
+        ox,
+        oy,
         geom: defaults.geom,
         default_bg: defaults.default_bg,
         final_tf: &final_tf,

@@ -1,0 +1,25 @@
+cff-version: 1.2.0
+message: "If you use DemoStage, please cite it as below."
+title: DemoStage
+type: software
+version: 0.5.0
+abstract: >-
+  DemoStage is a command-line tool that records terminal demos as code: it
+  captures a live session, turns it into an editable score, replays it in a
+  real terminal and exports it to GIF, MP4 or SVG.
+license:
+  - MIT
+  - Apache-2.0
+repository-code: https://github.com/UniverLab/demostage
+url: https://univerlab.org/demostage/
+authors:
+  - family-names: Martinez Bolivar
+    given-names: Jheison
+    affiliation: UniverLab
+    orcid: https://orcid.org/0009-0007-3668-102X
+keywords:
+  - terminal
+  - demo
+  - screen-recording
+  - developer-tools
+  - cli

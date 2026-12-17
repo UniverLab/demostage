@@ -275,14 +275,56 @@ pub(super) fn render_cells(
 ) -> Vec<u8> {
     let (w, h) = (grid.cols * grid.cell_w, grid.rows * grid.cell_h);
     let mut img = vec![0u8; w * h * 4];
-    let screen = parser.screen();
+    // Two passes: every background first, every glyph second. A descender or
+    // ascender may spill into a neighbouring row's pixels, and that spill is
+    // painted over the neighbour's final background — never buried by a later
+    // row's fill the way row-major painting buried it.
+    fill_backgrounds(parser, grid, &mut img);
+    paint_cells(parser, glyphs, fonts, grid, fallback_report, &mut img);
+    img
+}
 
+/// Fill every cell's rectangle with its background colour.
+fn fill_backgrounds(parser: &Parser, grid: &GridLayout, img: &mut [u8]) {
+    let (w, h) = (grid.cols * grid.cell_w, grid.rows * grid.cell_h);
+    let screen = parser.screen();
+    for row in 0..grid.rows {
+        for col in 0..grid.cols {
+            let bg = screen
+                .cell(row as u16, col as u16)
+                .map(|c| resolve(c.bgcolor(), grid.default_bg))
+                .unwrap_or(grid.default_bg);
+            let ctx = CellPaintCtx {
+                w,
+                h,
+                x0: col * grid.cell_w,
+                y0: row * grid.cell_h,
+                cell_w: grid.cell_w,
+                cell_h: grid.cell_h,
+                ascent: grid.ascent,
+                fg: DEFAULT_FG,
+            };
+            fill_cell_background(&ctx, img, bg);
+        }
+    }
+}
+
+/// Paint every cell's contents over the filled backgrounds: procedural fills
+/// for blocks, box-drawing and braille, font glyphs for the rest. Glyphs may
+/// overlap neighbouring rows; those pixels are already background-filled.
+fn paint_cells(
+    parser: &Parser,
+    glyphs: &mut HashMap<char, (Metrics, Vec<u8>)>,
+    fonts: &FontSet<'_>,
+    grid: &GridLayout,
+    fallback_report: &mut FallbackReport,
+    img: &mut [u8],
+) {
+    let (w, h) = (grid.cols * grid.cell_w, grid.rows * grid.cell_h);
+    let screen = parser.screen();
     for row in 0..grid.rows {
         for col in 0..grid.cols {
             let cell = screen.cell(row as u16, col as u16);
-            let bg = cell
-                .map(|c| resolve(c.bgcolor(), grid.default_bg))
-                .unwrap_or(grid.default_bg);
             let fg = cell
                 .map(|c| resolve(c.fgcolor(), DEFAULT_FG))
                 .unwrap_or(DEFAULT_FG);
@@ -296,8 +338,6 @@ pub(super) fn render_cells(
                 ascent: grid.ascent,
                 fg,
             };
-            fill_cell_background(&ctx, &mut img, bg);
-
             let Some(chr) = cell.and_then(|c| c.contents().chars().next()) else {
                 continue;
             };
@@ -305,7 +345,7 @@ pub(super) fn render_cells(
             // so banners and TUI frames render as solid, continuous shapes — the
             // font glyph leaves gaps between cells.
             if let Some(cov) = solid_cell(chr, grid.cell_w, grid.cell_h) {
-                paint_solid_cell(&ctx, &mut img, &cov);
+                paint_solid_cell(&ctx, img, &cov);
                 continue;
             }
             // On-demand rasterization: if the glyph isn't cached yet, rasterize
@@ -323,10 +363,9 @@ pub(super) fn render_cells(
             if is_empty_glyph(m) {
                 continue;
             }
-            paint_glyph_cell(&ctx, &mut img, m, cov);
+            paint_glyph_cell(&ctx, img, m, cov);
         }
     }
-    img
 }
 
 /// Where one cell's contents land on the canvas: the cell's origin and size,
@@ -384,11 +423,27 @@ fn paint_solid_cell(ctx: &CellPaintCtx, img: &mut [u8], cov: &[u8]) {
     }
 }
 
-/// Alpha-blend a font glyph over the cell, centred horizontally and
-/// sitting on the cell's baseline.
+/// Clamp a font glyph's top edge onto the canvas: shift it down when it
+/// would cross the top edge, up when it would cross the bottom edge. A
+/// canvas shorter than the glyph itself is left alone — there is no placement
+/// that fits. Pure so the edge cases are unit-testable without rendering.
+pub(super) fn clamp_glyph_top(raw_top: i32, glyph_h: usize, canvas_h: usize) -> i32 {
+    if glyph_h <= canvas_h {
+        raw_top.clamp(0, canvas_h as i32 - glyph_h as i32)
+    } else {
+        raw_top
+    }
+}
+
+/// Alpha-blend a font glyph over the cell, centred horizontally and sitting
+/// on the cell's baseline. The baseline is shared by every row, so the first
+/// row's ascenders can start above the canvas and the last row's descenders
+/// can end below it: nudge just this glyph back onto the canvas instead.
+/// Procedural fills never reach here, so box and block joints cannot shift.
 fn paint_glyph_cell(ctx: &CellPaintCtx, img: &mut [u8], m: &Metrics, cov: &[u8]) {
     let ox = ctx.x0 as i32 + ((ctx.cell_w as i32 - m.width as i32) / 2).max(0);
-    let top = ctx.y0 as i32 + (ctx.ascent.round() as i32) - (m.height as i32 + m.ymin);
+    let raw = ctx.y0 as i32 + (ctx.ascent.round() as i32) - (m.height as i32 + m.ymin);
+    let top = clamp_glyph_top(raw, m.height, ctx.h);
     GlyphBlit {
         m,
         cov,
@@ -442,4 +497,55 @@ pub fn parse_hex(s: &str) -> Option<[u8; 3]> {
     }
     let n = u32::from_str_radix(s, 16).ok()?;
     Some([(n >> 16) as u8, (n >> 8) as u8, n as u8])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::export::raster::FrameSource;
+    use crate::export::run::Recording;
+    use crate::model::Score;
+
+    #[test]
+    fn sometype_mono_frame_keeps_box_cell_width() {
+        let rec = Recording {
+            cols: 4,
+            rows: 1,
+            title: "t".into(),
+            events: vec![(0.0, "─".into())],
+            captions: vec![],
+            focuses: vec![],
+            duration: 0.1,
+        };
+        let score: Score = toml::from_str(
+            r#"
+[demo]
+name = "t"
+[layout]
+width = 100
+height = 100
+font_family = "Sometype Mono"
+  [[layout.panes]]
+  id = "c"
+  type = "terminal"
+  x = 0
+  y = 0
+  width = 100
+  height = 100
+"#,
+        )
+        .unwrap();
+        let mut source = FrameSource::new(&rec, &score).unwrap();
+        assert_eq!(source.font_display(), "Sometype Mono");
+        let frame = source.next_frame().unwrap();
+        let (fw, fh) = source.dims();
+        assert_eq!(frame.len(), fw * fh * 4);
+        assert!(box_arms('─').is_some(), "box takes the procedural path");
+        let grid = crate::export::geometry::grid_for(
+            &score.layout.panes[0],
+            &score.layout,
+            crate::fonts::bytes("Sometype Mono"),
+        );
+        assert_eq!((fw, fh), (grid.cols * grid.cell_w, grid.rows * grid.cell_h));
+    }
 }

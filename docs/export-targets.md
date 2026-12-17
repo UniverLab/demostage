@@ -74,7 +74,9 @@ layer spanning their lifetime.
   `--at` fails with `animated svg supports terminal-only demos; this score
   shows a <kind> pane at <time>s — use gif/mp4, or --at <s> for a poster`.
   The poster path keeps its PNG fallback (one rasterized frame embedded as a
-  base64 PNG — a composited canvas has no cell grid to draw from).
+  base64 PNG — a composited canvas has no cell grid to draw from). A single
+  terminal pane that does not fill the canvas still animates: its grid draws
+  at the pane offset on the full-canvas document.
 
 ## browser panes (multi-scene)
 

@@ -5,6 +5,7 @@
 //! - §3.3 idle trimming → bounded settle waits + trimmed tail, here
 
 mod edit;
+pub(crate) mod keys;
 mod rng;
 pub mod salt;
 
@@ -460,8 +461,9 @@ fn layout_with_reveals(raw: &RawMacro, reveals: &[Reveal]) -> Layout {
         y: 0,
         width: canvas_w,
         height: canvas_h,
-        font_family: Some("monospace".to_string()),
+        font_family: None,
         font_size: Some(16),
+        font_file: None,
         url: None,
         theme: None,
         reveal_at: None,
@@ -486,6 +488,7 @@ fn layout_with_reveals(raw: &RawMacro, reveals: &[Reveal]) -> Layout {
                 height: h,
                 font_family: None,
                 font_size: None,
+                font_file: None,
                 url: p.url.clone(),
                 theme: p.theme.clone(),
                 reveal_at: Some(reveal_at),
@@ -498,7 +501,7 @@ fn layout_with_reveals(raw: &RawMacro, reveals: &[Reveal]) -> Layout {
         width: canvas_w,
         height: canvas_h,
         fps: raw.meta.fps.unwrap_or(15),
-        line_height: 1.2,
+        line_height: 1.0,
         background: Some("#0b0f14".to_string()),
         font_family: None,
         font_size: None,
@@ -531,7 +534,7 @@ fn default_layout(raw: &RawMacro) -> Layout {
         width,
         height,
         fps: raw.meta.fps.unwrap_or(15),
-        line_height: 1.2,
+        line_height: 1.0,
         background: Some("#0b0f14".to_string()),
         font_family: None,
         font_size: None,
@@ -542,8 +545,9 @@ fn default_layout(raw: &RawMacro) -> Layout {
             y: 0,
             width,
             height,
-            font_family: Some("monospace".to_string()),
+            font_family: None,
             font_size: Some(16),
+            font_file: None,
             url: None,
             theme: None,
             reveal_at: None,

@@ -246,7 +246,7 @@ fn parse_hex_invalid_hex() {
 }
 
 #[test]
-fn cell_size_from_font_size() {
+fn grid_uses_measured_advance_not_heuristic() {
     let score: Score = toml::from_str(
         r#"
 [demo]
@@ -265,38 +265,16 @@ height = 100
 "#,
     )
     .unwrap();
-    let (cw, ch) = cell_size(&score);
-    assert_eq!(cw, 12); // 20 * 0.6 = 12
-    assert_eq!(ch, 24); // 20 * 1.2 = 24
+    let pane = &score.layout.panes[0];
+    let bytes = crate::fonts::bytes(crate::fonts::DEFAULT_FONT);
+    let (cell_w, _) = crate::export::geometry::cell_metrics(bytes, 20.0, 1.0);
+    let grid = crate::export::geometry::grid_for(pane, &score.layout, bytes);
+    assert_eq!(grid.cell_w, cell_w.floor().max(1.0) as usize);
+    assert_eq!(grid.cols, (100.0 / cell_w).floor() as usize);
 }
 
 #[test]
-fn cell_size_default_font() {
-    let score: Score = toml::from_str(
-        r#"
-[demo]
-name = "t"
-[layout]
-width = 100
-height = 100
-  [[layout.panes]]
-  id = "c"
-  type = "terminal"
-  x = 0
-  y = 0
-  width = 100
-  height = 100
-"#,
-    )
-    .unwrap();
-    let (cw, ch) = cell_size(&score);
-    // Default px=16: cw=16*0.6=10, ch=16*1.2=19
-    assert_eq!(cw, 10);
-    assert_eq!(ch, 19);
-}
-
-#[test]
-fn cell_size_minimum_one() {
+fn grid_minimum_one() {
     let score: Score = toml::from_str(
         r#"
 [demo]
@@ -316,9 +294,14 @@ line_height = 0.3
 "#,
     )
     .unwrap();
-    let (cw, ch) = cell_size(&score);
-    assert!(cw >= 1);
-    assert!(ch >= 1);
+    let pane = &score.layout.panes[0];
+    let grid = crate::export::geometry::grid_for(
+        pane,
+        &score.layout,
+        crate::fonts::bytes(crate::fonts::DEFAULT_FONT),
+    );
+    assert!(grid.cols >= 1);
+    assert!(grid.rows >= 1);
 }
 
 #[test]
@@ -352,9 +335,57 @@ height = 480
     )
     .unwrap();
     let p = plan(&rec, &score);
-    assert_eq!(p.width, 80 * 12); // 80 cols * 12px cell_w
-    assert_eq!(p.height, 24 * 24); // 24 rows * 24px cell_h
+    assert_eq!(p.width, 800, "exports are exactly the layout canvas");
+    assert_eq!(p.height, 480, "exports are exactly the layout canvas");
     assert_eq!(p.fps, 15);
+}
+
+/// Frames are canvas-sized: the terminal sub-frame composites at the pane
+/// origin and the canvas outside the pane shows the layout background.
+#[test]
+fn render_frames_fill_the_canvas_around_an_inset_pane() {
+    use crate::export::run::Recording;
+    let rec = Recording {
+        cols: 80,
+        rows: 24,
+        title: "t".into(),
+        events: vec![(0.0, "hi".into())],
+        captions: vec![],
+        focuses: vec![],
+        duration: 0.2,
+    };
+    let score: Score = toml::from_str(
+        r##"
+[demo]
+name = "t"
+[layout]
+width = 1080
+height = 1080
+background = "#112233"
+  [[layout.panes]]
+  id = "c"
+  type = "terminal"
+  x = 140
+  y = 90
+  width = 800
+  height = 900
+  font_size = 16
+"##,
+    )
+    .unwrap();
+    let mut frames: Vec<Vec<u8>> = Vec::new();
+    let (plan, _) = render_frames(&rec, &score, |f| frames.push(f.to_vec())).unwrap();
+    assert_eq!((plan.width, plan.height), (1080, 1080));
+    assert!(!frames.is_empty(), "frames were produced");
+    let first = &frames[0];
+    assert_eq!(first.len(), 1080 * 1080 * 4);
+    assert_eq!(
+        &first[0..4],
+        &[0x11, 0x22, 0x33, 255],
+        "canvas corner is background"
+    );
+    let last = (1080 * 1080 - 1) * 4;
+    assert_eq!(&first[last..last + 4], &[0x11, 0x22, 0x33, 255]);
 }
 
 #[test]
@@ -826,9 +857,10 @@ height = 100
     .unwrap();
     let mut source = FrameSource::new(&rec, &score).unwrap();
     let frame = source.next_frame().unwrap();
-    // Should produce a valid RGBA buffer
-    assert_eq!(frame.len(), 4 * 10 * 2 * 19 * 4);
-    // All pixels should be the default background color
+    // The sub-frame is the pane's grid in pixels (derived, not the rec grid).
+    let (fw, fh) = source.dims();
+    assert_eq!(frame.len(), fw * fh * 4);
+    // All pixels should be fully opaque.
     for px in frame.as_chunks::<4>().0 {
         assert_eq!(px[3], 255);
     }
@@ -1164,8 +1196,14 @@ fn text_frame_exposes_colors_and_bold_per_cell() {
     source.seek_frame(0);
     let tf = source.text_frame();
 
-    assert_eq!(tf.cols, 8);
-    assert_eq!(tf.cells.len(), 8 * 2);
+    let want = crate::export::geometry::grid_for(
+        &score.layout.panes[0],
+        &score.layout,
+        &crate::fonts::load_bytes_for(&score.layout.panes[0], &score.layout)
+            .expect("test score font loads"),
+    );
+    assert_eq!(tf.cols, want.cols, "text frames use the pane grid");
+    assert_eq!(tf.cells.len(), want.cols * want.rows);
     assert_eq!(
         tf.cells[0],
         TextCell {
@@ -1878,4 +1916,210 @@ fn caption_canvas_covers_the_whole_frame() {
     assert_eq!(caption_canvas(80, 10, 24, 19), (800, 456));
     assert_eq!(caption_canvas(8, 10, 2, 19), (80, 38));
     assert_eq!(caption_canvas(1, 1, 1, 1), (1, 1));
+}
+
+/// Render one parser state with `glyphs` (created by the caller, so synthetic
+/// entries survive across frames) at 16px.
+fn render_with_glyphs(
+    parser: &vt100::Parser,
+    glyphs: &mut HashMap<char, (fontdue::Metrics, Vec<u8>)>,
+    cols: usize,
+    rows: usize,
+    cell_w: usize,
+    cell_h: usize,
+    ascent: f32,
+) -> Vec<u8> {
+    let font = fonts::load(fonts::DEFAULT_FONT);
+    let emoji = fonts::load_emoji();
+    let last_resort = fonts::load_last_resort();
+    let fset = FontSet {
+        primary: &font,
+        emoji: &emoji,
+        last_resort: &last_resort,
+        px: 16.0,
+    };
+    let grid = GridLayout {
+        cols,
+        rows,
+        cell_w,
+        cell_h,
+        ascent,
+        default_bg: [0, 0, 0],
+    };
+    let mut report = FallbackReport::new();
+    render_cells(parser, glyphs, &fset, &grid, &mut report)
+}
+
+/// A descender spilling into the row below survives that row's background —
+/// even when the background changes in a later frame. A hand-made glyph with
+/// a 3px tail crosses the row edge on purpose, so the two passes are what is
+/// observed, not any one font's metrics. Row-major filling buries the spill.
+#[test]
+fn neighbour_bg_survives_bg_change() {
+    let m = fontdue::Metrics {
+        xmin: 0,
+        ymin: -3,
+        width: 2,
+        height: 4,
+        advance_width: 2.0,
+        advance_height: 0.0,
+        bounds: fontdue::OutlineBounds {
+            xmin: 0.0,
+            ymin: -3.0,
+            width: 2.0,
+            height: 4.0,
+        },
+    };
+    let cov = vec![10u8, 10, 200, 200, 255, 255, 255, 200];
+    let mut glyphs = HashMap::new();
+    glyphs.insert('p', (m, cov));
+    // Top is 0 + 4 - (4 - 3) = 3, so the last glyph row lands on py = 6: the
+    // first pixel row of the red cell below. Width 2 centres at ox = 2.
+    let mut parser = vt100::Parser::new(2, 1, 0);
+    parser.process(b"\x1b[38;5;15m\x1b[1;1Hp\x1b[2;1H\x1b[41m ");
+    let first = render_with_glyphs(&parser, &mut glyphs, 1, 2, 6, 6, 4.0);
+    let tail = (6 * 6 + 2) * 4;
+    assert_eq!(
+        [
+            first[tail],
+            first[tail + 1],
+            first[tail + 2],
+            first[tail + 3]
+        ],
+        [255, 255, 255, 255],
+        "tail must blend white over the red row below"
+    );
+    // The row below changes (red to blue) while the character stays.
+    parser.process(b"\x1b[2;1H\x1b[44m ");
+    let second = render_with_glyphs(&parser, &mut glyphs, 1, 2, 6, 6, 4.0);
+    assert_eq!(
+        [
+            second[tail],
+            second[tail + 1],
+            second[tail + 2],
+            second[tail + 3]
+        ],
+        [255, 255, 255, 255],
+        "tail must survive the background change below"
+    );
+    let bg = (7 * 6) * 4;
+    assert_eq!(
+        [second[bg], second[bg + 1], second[bg + 2]],
+        [0, 0, 238],
+        "the row below really changed to blue"
+    );
+}
+
+/// Geometry is frozen: the same pane still yields the same grid, and the plan
+/// still spans the layout canvas. The fix moves the baseline, never the rows,
+/// columns, cells, or canvas.
+#[test]
+fn grid_frozen_for_all_fonts() {
+    let score: crate::model::Score = toml::from_str(
+        "[demo]\nname = \"t\"\n[layout]\nwidth = 960\nheight = 1080\nfont_size = 16\n\
+         line_height = 1.0\n[[layout.panes]]\nid = \"c\"\ntype = \"terminal\"\n\
+         x = 0\ny = 0\nwidth = 960\nheight = 1080\n",
+    )
+    .unwrap();
+    let rec = Recording {
+        cols: 16,
+        rows: 2,
+        title: "t".into(),
+        events: vec![],
+        captions: vec![],
+        focuses: vec![],
+        duration: 0.1,
+    };
+    let planned = plan(&rec, &score);
+    assert_eq!((planned.width, planned.height), (960, 1080));
+    for &name in fonts::FONT_KEYS {
+        let bytes = fonts::bytes(name);
+        let grid = crate::export::geometry::grid_for(&score.layout.panes[0], &score.layout, bytes);
+        let (cell_w_f, _) = crate::export::geometry::cell_metrics(bytes, 16.0, 1.0);
+        assert_eq!(grid.cell_h, 16, "{name}: cell height moved");
+        assert_eq!(grid.cell_w, cell_w_f.floor().max(1.0) as usize);
+        assert_eq!(grid.cols, (960.0 / cell_w_f).floor() as usize);
+        assert_eq!(grid.rows, 67, "{name}: row count moved");
+    }
+}
+
+/// Box joints stay continuous across row and column edges: no background gap
+/// where two cells meet. Procedural fills cover the full cell, so the
+/// two-pass render cannot open a seam.
+#[test]
+fn box_joints_have_no_gap() {
+    // Vertical: │ over ┼ in one 6-wide column of 8-tall cells.
+    let mut parser = vt100::Parser::new(2, 1, 0);
+    parser.process("\x1b[1;1H│\x1b[2;1H┼".as_bytes());
+    let mut glyphs = HashMap::new();
+    let img = render_with_glyphs(&parser, &mut glyphs, 1, 2, 6, 8, 4.0);
+    for y in 0..16 {
+        let p = (y * 6 + 3) * 4;
+        assert_eq!(
+            [img[p], img[p + 1], img[p + 2], img[p + 3]],
+            [200, 200, 200, 255],
+            "vertical joint gaps at y={y}"
+        );
+    }
+    // Horizontal: ─ beside ┼ in one 8-tall row of 6-wide cells.
+    let mut across = vt100::Parser::new(1, 2, 0);
+    across.process("\x1b[1;1H─\x1b[1;2H┼".as_bytes());
+    let mut glyphs = HashMap::new();
+    let img = render_with_glyphs(&across, &mut glyphs, 2, 1, 6, 8, 4.0);
+    for x in 0..12 {
+        let p = (4 * 12 + x) * 4;
+        assert_eq!(
+            [img[p], img[p + 1], img[p + 2], img[p + 3]],
+            [200, 200, 200, 255],
+            "horizontal joint gaps at x={x}"
+        );
+    }
+}
+
+/// A removed character leaves no trace: after 'p' is overwritten by a blank,
+/// its old tail zone is pure background. Each frame renders into a fresh
+/// buffer, so nothing carries over.
+#[test]
+fn no_ghost_after_erase() {
+    let score: crate::model::Score = toml::from_str(
+        "[demo]\nname = \"t\"\n[layout]\nwidth = 200\nheight = 16\nfps = 10\n\
+         font_size = 16\nline_height = 1.0\n[[layout.panes]]\nid = \"c\"\n\
+         type = \"terminal\"\nx = 0\ny = 0\nwidth = 200\nheight = 16\n",
+    )
+    .unwrap();
+    let rec = Recording {
+        cols: 16,
+        rows: 2,
+        title: "t".into(),
+        events: vec![(0.0, "p".into()), (1.0, "\x1b[1;1H ".into())],
+        captions: vec![],
+        focuses: vec![],
+        duration: 2.0,
+    };
+    let mut source = FrameSource::new(&rec, &score).unwrap();
+    let first = source.next_frame().unwrap();
+    let (fw, _) = source.dims();
+    let font = fonts::load(fonts::DEFAULT_FONT);
+    let base = fitted_ascent(&font, 16.0, 16.0).round() as usize;
+    assert!(
+        first
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .enumerate()
+            .any(|(i, px)| { i / fw > base && [px[0], px[1], px[2]] != [11, 15, 20] }),
+        "sanity: the p tail must show below the baseline in frame 0"
+    );
+    for _ in 0..9 {
+        source.next_frame().unwrap();
+    }
+    let cleared = source.next_frame().unwrap();
+    assert!(
+        cleared
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|px| { [px[0], px[1], px[2], px[3]] == [11, 15, 20, 255] }),
+        "erased tail left a trace"
+    );
 }
