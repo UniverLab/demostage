@@ -46,7 +46,7 @@ demo capture [-r demo.rec] [-O demo.toml | --no-score] [--raw macro.raw.toml] [-
   instead of building a fresh single-pane score (advanced); defaults `--score` to
   `demo.toml`.
 - `--font` — font for the exported demo (`dejavu`, `jetbrains`, `ibm-plex`,
-  `liberation`, `ubuntu`). Omit for a wizard prompt.
+  `liberation`, `ubuntu`, `sometype`). Omit for a wizard prompt.
 - `--aspect` — canvas aspect ratio: `16:9`, `9:16`, `4:3`, or `1:1`. Combined
   with `--quality` to pick the pixel resolution (e.g. `16:9` + `fullhd` →
   1920×1080; `16:9` + `hd` → 1280×720). `--quality` defaults to `fullhd`.
